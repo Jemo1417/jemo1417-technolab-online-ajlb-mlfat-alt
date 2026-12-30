@@ -8,10 +8,12 @@ import {
   type SnapshotSummary,
 } from "./adminTurboCore.ts";
 import { mergePartialSnapshotSections } from "./accessGovernance.ts";
+import { stripAdminOnlyPatchKeys } from "./authSecurity.ts";
 import { readStoredDatabase, saveMasterState } from "./stateStore.ts";
 
 const SNAPSHOT_DIR = path.resolve(process.cwd(), ".data", "snapshots");
 const MAX_SNAPSHOTS = 25;
+const MAX_SSE_CLIENTS = 200;
 
 interface StoredSnapshotFile extends SnapshotSummary {
   master_state: Record<string, unknown>;
@@ -66,6 +68,10 @@ export function registerSyncStreamClient(
   res: Response,
   meta?: { emp_id?: string; name?: string; role?: string; section?: string; activeScreen?: string; userAgent?: string }
 ): number {
+  if (sseClients.size >= MAX_SSE_CLIENTS) {
+    res.status(503).json({ error: "Too many concurrent sync stream connections." });
+    return -1;
+  }
   const id = nextClientId++;
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -233,13 +239,14 @@ export function broadcastSyncUpdate(eventData: {
   let inlinePatch: Record<string, unknown> | undefined;
   let patchedKeys: string[] | undefined;
   if (eventData.patch && typeof eventData.patch === "object" && !Array.isArray(eventData.patch)) {
-    const keys = Object.keys(eventData.patch);
+    const safePatch = stripAdminOnlyPatchKeys(eventData.patch, false);
+    const keys = Object.keys(safePatch);
     if (keys.length > 0) {
       patchedKeys = keys;
       try {
-        const serializedPatch = JSON.stringify(eventData.patch);
+        const serializedPatch = JSON.stringify(safePatch);
         if (Buffer.byteLength(serializedPatch, "utf8") <= MAX_INLINE_SSE_PATCH_BYTES) {
-          inlinePatch = eventData.patch;
+          inlinePatch = safePatch;
         }
       } catch {
         // Omit inline patch if non-serializable

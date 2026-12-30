@@ -4,7 +4,6 @@ import {
   ADMIN_GOVERNANCE_PLAN,
   ALL_MODULE_PERMISSIONS,
   DEFAULT_ADMIN_EMP_ID,
-  DEFAULT_ADMIN_PASSWORD,
   DEFAULT_ADMIN_PHONE,
   DEFAULT_LAB_PHONE,
   buildAuditCsv,
@@ -19,11 +18,13 @@ import {
   normalizeAdminControls,
   normalizeSaudiMobile,
   normalizeStaffPermissionsUpdate,
+  resolveBootstrapAdminPassword,
   restoreDeletedArchiveRecord,
   sanitizeDriveFileName,
   verifyAdminPassword,
   verifyAdminSessionToken,
 } from "./adminTurboCore";
+import { hashPassword } from "./authSecurity";
 
 test("computeAdminPlanProgress tracks all 20 tasks across 6 comprehensive horizons", () => {
   assert.equal(ADMIN_GOVERNANCE_PLAN.length, 20);
@@ -45,17 +46,18 @@ test("computeAdminPlanProgress tracks all 20 tasks across 6 comprehensive horizo
   assert.equal(partial.percent, 15);
 });
 
-test("verifyAdminPassword enforces admin0000 default for 32726 and rejects non-admin or wrong passwords", () => {
+test("verifyAdminPassword removes hardcoded defaults, supports env bootstrap and PBKDF2 hashes, and rejects wrong passwords", () => {
   assert.equal(DEFAULT_ADMIN_EMP_ID, "32726");
-  assert.equal(DEFAULT_ADMIN_PASSWORD, "admin0000");
+  assert.equal(resolveBootstrapAdminPassword({}), "");
+  assert.equal(verifyAdminPassword(null, "32726", "anything", {}), false);
 
-  assert.equal(verifyAdminPassword(null, "32726", "admin0000"), true);
-  assert.equal(verifyAdminPassword(null, "32726", "32726"), false);
-  assert.equal(verifyAdminPassword(null, "30129", "admin0000"), false);
+  const bootEnv = { ADMIN_INITIAL_PASSWORD: "BootstrapPassword#2026" };
+  assert.equal(verifyAdminPassword(null, "32726", "BootstrapPassword#2026", bootEnv), true);
+  assert.equal(verifyAdminPassword(null, "30129", "BootstrapPassword#2026", bootEnv), false);
 
-  const customState = { staffPasswords: { "32726": "NewSuperPass#9" } };
-  assert.equal(verifyAdminPassword(customState, "32726", "NewSuperPass#9"), true);
-  assert.equal(verifyAdminPassword(customState, "32726", "admin0000"), false);
+  const hashedState = { staffPasswords: { "32726": hashPassword("NewSuperPass#9") } };
+  assert.equal(verifyAdminPassword(hashedState, "32726", "NewSuperPass#9", bootEnv), true);
+  assert.equal(verifyAdminPassword(hashedState, "32726", "BootstrapPassword#2026", bootEnv), false);
 });
 
 test("createAdminSessionToken and verifyAdminSessionToken validate signed admin tokens and reject tampering or expiry", () => {
@@ -153,7 +155,7 @@ test("normalizeStaffPermissionsUpdate uses real 12 TechnoLabs permissions includ
 test("restoreDeletedArchiveRecord restores archived staff and removes item from deletedArchive", () => {
   const state = {
     staff: [{ emp_id: "32726", name: "Jamal Asiri", role: "admin", permissions: [] }],
-    staffPasswords: { "32726": "admin0000" },
+    staffPasswords: { "32726": hashPassword("AdminTestPass#2026") },
     deletedArchive: [
       {
         archiveId: "DEL_101",
@@ -191,8 +193,10 @@ test("filterAuditLogs and inferAuditCategory filter Arabic logs accurately", () 
   assert.equal(searchRes[0].user, "Sara (1002)");
 });
 
-test("buildAuditCsv and buildInventoryCsv produce UTF-8 BOM and safely escape commas and quotes", () => {
+test("buildAuditCsv and buildInventoryCsv produce UTF-8 BOM and safely escape commas, quotes, and formulas", () => {
   assert.equal(escapeCsvCell('Glucose, "High"'), '"Glucose, ""High"""');
+  assert.equal(escapeCsvCell("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+  assert.equal(escapeCsvCell("@cmd"), "'@cmd");
 
   const auditCsv = buildAuditCsv([
     { time: "2026-11-19", user: "Jamal", action: 'تحديث "مخزون", كيمياء' },

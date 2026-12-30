@@ -1,31 +1,37 @@
 import {
-  EDGE_CORS_HEADERS,
+  buildCorsHeaders,
   jsonResponse,
   readMasterStateEdge,
   resolveEffectiveAccessEdge,
+  verifySessionEdge,
   type EdgeEnv,
 } from "../_governance";
 
-export const onRequestOptions = async () => new Response(null, { headers: EDGE_CORS_HEADERS });
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "GET, OPTIONS") });
 
 export const onRequestGet = async (context: { request: Request; env: EdgeEnv }) => {
-  const url = new URL(context.request.url);
-  const empId = String(url.searchParams.get("emp_id") || "").trim();
-  const roleParam = String(url.searchParams.get("role") || "").trim();
+  const { request, env } = context;
+  const master = await readMasterStateEdge(env);
+  const session = await verifySessionEdge(env, request);
 
-  const master = await readMasterStateEdge(context.env);
-  let resolvedRole = roleParam;
-  if (!resolvedRole && empId && Array.isArray(master.staff)) {
+  if (!session.valid || !session.empId) {
+    const guestEffective = resolveEffectiveAccessEdge(master.accessGovernance, null);
+    return jsonResponse({ success: true, effective: guestEffective }, 200, request);
+  }
+
+  let resolvedRole = session.role || "staff";
+  if (Array.isArray(master.staff)) {
     const matched = (master.staff as Array<Record<string, unknown>>).find(
-      (s) => String(s.emp_id || "").trim() === empId
+      (s) => String(s.emp_id || "").trim() === session.empId
     );
     if (matched?.role) resolvedRole = String(matched.role);
   }
 
   const effective = resolveEffectiveAccessEdge(master.accessGovernance, {
-    emp_id: empId,
+    emp_id: session.empId,
     role: resolvedRole,
   });
 
-  return jsonResponse({ success: true, effective });
+  return jsonResponse({ success: true, effective }, 200, request);
 };

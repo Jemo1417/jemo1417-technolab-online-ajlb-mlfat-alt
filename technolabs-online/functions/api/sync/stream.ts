@@ -1,34 +1,28 @@
 // Cloudflare Pages Function at /api/sync/stream
-// Provides a valid text/event-stream endpoint on Cloudflare Pages so EventSource
-// clients never receive an HTML SPA fallback or MIME-type abort error.
+// Authenticated SSE endpoint with allowlisted CORS headers.
 
-interface Env {
-  TECHNOLAB_KV?: {
-    get(key: string): Promise<string | null>;
-  };
-}
+import { buildCorsHeaders, jsonResponse, verifySessionEdge, type EdgeEnv } from "../_governance";
 
-const SSE_HEADERS: Record<string, string> = {
-  "Content-Type": "text/event-stream; charset=utf-8",
-  "Cache-Control": "no-cache, no-transform",
-  "Access-Control-Allow-Origin": "*",
-  "X-Accel-Buffering": "no",
-};
-
-export const onRequestOptions = async () =>
+export const onRequestOptions = async (context?: { request?: Request }) =>
   new Response(null, {
-    headers: {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    },
+    status: 204,
+    headers: buildCorsHeaders(context?.request, "GET, OPTIONS"),
   });
 
-export const onRequestGet = async (context: { env?: Env }) => {
+export const onRequestGet = async (context: { request?: Request; env?: EdgeEnv }) => {
+  const env = context?.env || {};
+  const request = context?.request;
+  if (request) {
+    const session = await verifySessionEdge(env, request);
+    if (!session.valid) {
+      return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+    }
+  }
+
   let versionHash = "";
   try {
-    if (context?.env?.TECHNOLAB_KV) {
-      const metaRaw = await context.env.TECHNOLAB_KV.get("master_state_meta");
+    if (env.TECHNOLAB_KV) {
+      const metaRaw = await env.TECHNOLAB_KV.get("master_state_meta");
       if (metaRaw) {
         const parsed = JSON.parse(metaRaw) as { versionHash?: string };
         versionHash = String(parsed?.versionHash || "");
@@ -45,11 +39,15 @@ export const onRequestGet = async (context: { env?: Env }) => {
     timestamp: new Date().toISOString(),
   });
 
-  // Advise the browser EventSource to reconnect gently every 30s on serverless edge
   const body = `retry: 30000\nevent: connected\ndata: ${connectedPayload}\n\n`;
 
   return new Response(body, {
     status: 200,
-    headers: SSE_HEADERS,
+    headers: {
+      ...buildCorsHeaders(request, "GET, OPTIONS"),
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
+    },
   });
 };

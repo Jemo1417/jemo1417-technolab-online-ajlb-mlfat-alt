@@ -1,4 +1,5 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
+import { getAdminAuthHeaders } from "./authHeaders";
 import {
   getAuth,
   GoogleAuthProvider,
@@ -462,7 +463,10 @@ export async function fetchCleanAppZipPackage(): Promise<{
   const defaultName = `TechnoLabs_App_Package_${stamp}.zip`;
 
   try {
-    const res = await fetch("/api/devops/export-zip", { cache: "no-store" });
+    const res = await fetch("/api/devops/export-zip", {
+      cache: "no-store",
+      headers: getAdminAuthHeaders(),
+    });
     const ct = res.headers.get("content-type") || "";
     if (res.ok && (ct.includes("application/zip") || ct.includes("octet-stream"))) {
       const blob = await res.blob();
@@ -479,7 +483,10 @@ export async function fetchCleanAppZipPackage(): Promise<{
   }
 
   // Fallback for static-only hosts without Node Express ZIP streaming
-  const artifactsRes = await fetch("/api/devops/artifacts", { cache: "no-store" }).catch(() => null);
+  const artifactsRes = await fetch("/api/devops/artifacts", {
+    cache: "no-store",
+    headers: getAdminAuthHeaders(),
+  }).catch(() => null);
   const files: Array<{ path: string; content: string }> = [];
   if (artifactsRes && artifactsRes.ok) {
     const data = (await artifactsRes.json()) as {

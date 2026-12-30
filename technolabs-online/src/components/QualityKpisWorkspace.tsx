@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getSessionAuthHeaders } from "../lib/authHeaders";
 import { THEME_CHANGE_EVENT } from "../lib/themePreference";
 import {
   Activity,
@@ -199,7 +200,10 @@ export const QualityKpisWorkspace: React.FC<QualityKpisWorkspaceProps> = ({
   const fetchLiveCriticalResults = useCallback(async () => {
     setLoadingSync(true);
     try {
-      const res = await fetch("/api/worker", { cache: "no-store" });
+      const res = await fetch("/api/worker", {
+        cache: "no-store",
+        headers: getSessionAuthHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         const records = Array.isArray(data?.criticalResults)

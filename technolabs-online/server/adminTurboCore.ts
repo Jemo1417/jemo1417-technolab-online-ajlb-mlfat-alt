@@ -1,9 +1,15 @@
 import crypto from "node:crypto";
+import { verifyPasswordHash } from "./authSecurity.ts";
 
 export const DEFAULT_ADMIN_EMP_ID = "32726";
-export const DEFAULT_ADMIN_PASSWORD = "admin0000";
 export const DEFAULT_ADMIN_PHONE = "0505610803";
 export const DEFAULT_LAB_PHONE = "0543296054";
+
+export function resolveBootstrapAdminPassword(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return String(env.ADMIN_INITIAL_PASSWORD || "").trim();
+}
 
 export type AdminPlanHorizon =
   | "daily"
@@ -379,7 +385,10 @@ export function normalizeAdminControls(raw: unknown): AdminSystemControls {
   };
 }
 
-export function resolveExpectedAdminPassword(masterState: Record<string, unknown> | null): string {
+export function resolveExpectedAdminPassword(
+  masterState: Record<string, unknown> | null,
+  env: Record<string, string | undefined> = process.env
+): string {
   const passwords =
     masterState?.staffPasswords && typeof masterState.staffPasswords === "object"
       ? (masterState.staffPasswords as Record<string, unknown>)
@@ -388,23 +397,22 @@ export function resolveExpectedAdminPassword(masterState: Record<string, unknown
   if (typeof custom === "string" && custom.trim().length > 0) {
     return custom.trim();
   }
-  return DEFAULT_ADMIN_PASSWORD;
+  return resolveBootstrapAdminPassword(env);
 }
 
 export function verifyAdminPassword(
   masterState: Record<string, unknown> | null,
   empId: string,
-  candidatePassword: string
+  candidatePassword: string,
+  env: Record<string, string | undefined> = process.env
 ): boolean {
   const cleanEmp = String(empId || "").trim();
   if (cleanEmp !== DEFAULT_ADMIN_EMP_ID) return false;
   const candidate = String(candidatePassword || "").trim();
   if (!candidate) return false;
-  const expected = resolveExpectedAdminPassword(masterState);
-  const candBuf = Buffer.from(candidate, "utf8");
-  const expBuf = Buffer.from(expected, "utf8");
-  if (candBuf.length !== expBuf.length) return false;
-  return crypto.timingSafeEqual(candBuf, expBuf);
+  const expected = resolveExpectedAdminPassword(masterState, env);
+  if (!expected) return false;
+  return verifyPasswordHash(candidate, expected).valid;
 }
 
 export function createAdminSessionToken(
@@ -638,7 +646,10 @@ export function filterAuditLogs(
 }
 
 export function escapeCsvCell(value: unknown): string {
-  const s = String(value == null ? "" : value).replace(/\r?\n/g, " ");
+  let s = String(value == null ? "" : value).replace(/\r?\n/g, " ");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }

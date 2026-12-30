@@ -75,8 +75,8 @@ export function isTrustedOAuthOrigin(eventOrigin: string, currentOrigin: string)
       host === "technolabs.online" ||
       host === "www.technolabs.online" ||
       host.endsWith(".technolabs.online") ||
-      host.endsWith(".pages.dev") ||
-      host.endsWith(".run.app")
+      host === "technolabs-online.pages.dev" ||
+      host.endsWith(".technolabs-online.pages.dev")
     );
   } catch {
     return false;

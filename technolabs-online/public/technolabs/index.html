@@ -5519,7 +5519,7 @@
       policySortBy: "accreditation",
       policyGroupByAcc: true,
       mergeShifts: false,
-      staffPasswords: { "32726": "admin0000" },
+      staffPasswords: {},
       barcodeCatalog: {},
       dispenseHistory: [],
       lastScheduledAlertDate: "",
@@ -5556,6 +5556,26 @@
       lastOnBoardAlertDate: ""
     };
 
+    function tlEsc(value) {
+      return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function getAuthHeaders(extra) {
+      const headers = Object.assign({}, extra || {});
+      try {
+        const st = sessionStorage.getItem("technolab_session_token_v1") || "";
+        const at = sessionStorage.getItem("technolab_admin_token_v1") || "";
+        if (st) headers["x-session-token"] = st;
+        if (at) headers["x-admin-token"] = at;
+      } catch {}
+      return headers;
+    }
+
     function normalizeDigits(val) {
       return String(val || "")
         .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
@@ -5567,7 +5587,6 @@
       if (!s || typeof s !== "object") return;
       if (!s.staff || s.staff.length < 17) s.staff = ALL_STAFF_DEFAULT;
       if (!s.staffPasswords || typeof s.staffPasswords !== "object") s.staffPasswords = {};
-      if (!s.staffPasswords["32726"]) s.staffPasswords["32726"] = "admin0000";
       if (!s.barcodeCatalog || typeof s.barcodeCatalog !== "object") s.barcodeCatalog = {};
       if (!Array.isArray(s.dispenseHistory)) s.dispenseHistory = [];
       if (!Array.isArray(s.deletedArchive)) s.deletedArchive = [];
@@ -5714,11 +5733,8 @@
     }
 
     function getExpectedEmployeePassword(emp_id) {
-      const cleanId = normalizeDigits(emp_id);
-      const custom = state.staffPasswords && state.staffPasswords[cleanId];
-      if (typeof custom === "string" && custom.length > 0) return custom;
-      if (cleanId === "32726") return "admin0000";
-      return cleanId;
+      // Passwords are verified strictly on the server via /api/auth/login
+      return "";
     }
 
     function archiveDeletedRecord(category, categoryLabel, title, recordObj) {
@@ -5747,6 +5763,7 @@
           const jamal = isJamalAdminUser();
           const sess = getAuthSession();
           const adminToken = jamal ? (sessionStorage.getItem("technolab_admin_token_v1") || "") : "";
+          const sessionToken = authed ? (sessionStorage.getItem("technolab_session_token_v1") || "") : "";
           window.parent.postMessage({
             type: "TECHNOLAB_AUTH_STATUS",
             authenticated: authed,
@@ -5754,7 +5771,8 @@
             name: authed ? String(sess?.staffRecord?.name || state.activeUser?.name || "").trim() : "",
             role: authed ? String(sess?.staffRecord?.role || state.activeUser?.role || "staff").trim() : "guest",
             isJamalAdmin: jamal,
-            adminToken
+            adminToken,
+            sessionToken
           }, window.location.origin);
         }
       } catch {
@@ -6526,6 +6544,8 @@
     function logoutActiveSession() {
       sessionStorage.removeItem(AUTH_SESSION_KEY);
       sessionStorage.removeItem("technolab_admin_token_v1");
+      sessionStorage.removeItem("technolab_session_token_v1");
+      fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
       applyAuthenticatedSessionToState();
       const pinBox = document.getElementById("smartPinLookupInput");
       const empBox = document.getElementById("idManualEmpId");
@@ -6647,12 +6667,12 @@
 
     // WhatsApp Client Helpers (Upgraded Multi-Gateway + Direct wa.me Dispatch + API Auth Headers)
     function getAuthHeadersForApi() {
-      const headers = { "Content-Type": "application/json" };
+      const headers = getAuthHeaders({ "Content-Type": "application/json" });
       try {
         const raw = sessionStorage.getItem("technolab_auth_session_v1");
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && parsed.token) {
+          if (parsed && parsed.token && !headers["Authorization"]) {
             headers["Authorization"] = `Bearer ${parsed.token}`;
           }
         }
@@ -10251,18 +10271,18 @@
         <div class="p-4 rounded-2xl ${sla.tier === 'OVERDUE' ? 'bg-rose-100/80 border-2 border-rose-400' : 'bg-rose-50/60 border border-rose-200'} flex flex-wrap justify-between items-center gap-2 text-xs">
           <div>
             <div class="flex flex-wrap items-center gap-2">
-              <p class="font-black text-rose-900">🚨 المريض: ${r.patient} — الفحص: ${r.test}</p>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-black font-mono tabular-nums ${slaCls}" dir="ltr">${sla.countdownLabel}</span>
+              <p class="font-black text-rose-900">🚨 المريض: ${tlEsc(r.patient)} — الفحص: ${tlEsc(r.test)}</p>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-black font-mono tabular-nums ${slaCls}" dir="ltr">${tlEsc(sla.countdownLabel)}</span>
             </div>
-            <p class="text-slate-600 font-bold mt-0.5">تم إبلاغ: ${r.notifiedTo} | بواسطة: ${r.by}</p>
+            <p class="text-slate-600 font-bold mt-0.5">تم إبلاغ: ${tlEsc(r.notifiedTo)} | بواسطة: ${tlEsc(r.by)}</p>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-[11px] font-bold text-slate-500">${r.time}</span>
-            ${isPending ? `<button type="button" onclick="acknowledgeCriticalReadBack(${r.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px]">✓ توثيق Read-Back</button>` : ""}
-            <button onclick="aiAnalyzeCriticalResult('${String(r.test || "").replace(/'/g, "")}')" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-[10px]" title="تحليل خطورة النتيجة بالذكاء الاصطناعي">
+            <span class="text-[11px] font-bold text-slate-500">${tlEsc(r.time)}</span>
+            ${isPending ? `<button type="button" onclick="acknowledgeCriticalReadBack(${Number(r.id) || 0})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px]">✓ توثيق Read-Back</button>` : ""}
+            <button data-critical-test="${tlEsc(r.test)}" onclick="aiAnalyzeCriticalResult(this.dataset.criticalTest)" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-[10px]" title="تحليل خطورة النتيجة بالذكاء الاصطناعي">
               AI تحليل
             </button>
-            <button onclick="requirePermission('critical_results', () => deleteCriticalResult(${r.id}))" class="text-red-500 hover:bg-red-100 w-7 h-7 rounded-lg" title="حذف وأرشفة"><i class="fa-solid fa-trash-can"></i></button>
+            <button onclick="requirePermission('critical_results', () => deleteCriticalResult(${Number(r.id) || 0}))" class="text-red-500 hover:bg-red-100 w-7 h-7 rounded-lg" title="حذف وأرشفة"><i class="fa-solid fa-trash-can"></i></button>
           </div>
         </div>
       `;
@@ -10338,14 +10358,14 @@
       document.getElementById("refRangesGrid").innerHTML = state.refRanges.map(r => `
         <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-xs">
           <div class="flex justify-between font-black text-slate-800 items-center">
-            <span>${r.test}</span>
+            <span>${tlEsc(r.test)}</span>
             <div class="flex items-center gap-2">
-              <span class="text-sky-600">${r.dept}</span>
-              <button onclick="requirePermission('edit_ranges', () => deleteRefRangeItem(${r.id}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
+              <span class="text-sky-600">${tlEsc(r.dept)}</span>
+              <button onclick="requirePermission('edit_ranges', () => deleteRefRangeItem(${Number(r.id) || 0}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
             </div>
           </div>
-          <p class="text-emerald-700 font-bold">المعدل الطبيعي: ${r.normal}</p>
-          <p class="text-rose-600 font-bold">الحد الحرج (Panic): ${r.panic}</p>
+          <p class="text-emerald-700 font-bold">المعدل الطبيعي: ${tlEsc(r.normal)}</p>
+          <p class="text-rose-600 font-bold">الحد الحرج (Panic): ${tlEsc(r.panic)}</p>
         </div>
       `).join("");
     }
@@ -10380,16 +10400,16 @@
         return `
         <div class="${cardStyle}">
           <div class="flex justify-between items-center">
-            <h4 class="font-black text-slate-800">${f.name}</h4>
+            <h4 class="font-black text-slate-800">${tlEsc(f.name)}</h4>
             <div class="flex items-center gap-1.5">
-              <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 text-[10px] font-bold">${f.section}</span>
-              <button onclick="requirePermission('fridges_temp', () => deleteFridgeItem(${f.id}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
+              <span class="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800 text-[10px] font-bold">${tlEsc(f.section)}</span>
+              <button onclick="requirePermission('fridges_temp', () => deleteFridgeItem(${Number(f.id) || 0}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
             </div>
           </div>
-          <div class="text-2xl font-black ${check.inRange ? 'text-cyan-700' : 'text-rose-700'}">${f.temp}</div>
-          <p class="text-slate-500">النطاق المسموح: ${f.range} | الحالة: <strong class="${statusColor}">${f.status}</strong></p>
+          <div class="text-2xl font-black ${check.inRange ? 'text-cyan-700' : 'text-rose-700'}">${tlEsc(f.temp)}</div>
+          <p class="text-slate-500">النطاق المسموح: ${tlEsc(f.range)} | الحالة: <strong class="${statusColor}">${tlEsc(f.status)}</strong></p>
           <div class="flex gap-1.5">
-            <input id="fridgeInput-${f.id}" type="text" value="${String(f.temp || '').replace(/"/g, '&quot;')}" class="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center font-bold" dir="ltr" />
+            <input id="fridgeInput-${Number(f.id) || 0}" type="text" value="${tlEsc(f.temp)}" class="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center font-bold" dir="ltr" />
             <button onclick="requirePermission('fridges_temp', () => updateFridgeTemp(${f.id}, document.getElementById('fridgeInput-${f.id}')?.value))" class="flex-1 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white font-bold">حفظ القراءة</button>
           </div>
         </div>
@@ -10718,11 +10738,11 @@
       document.getElementById("suppliersGrid").innerHTML = state.suppliers.map(s => `
         <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
           <div class="flex justify-between items-center">
-            <h4 class="font-black text-slate-800 text-sm">${s.company}</h4>
-            <button onclick="requirePermission('suppliers_mgmt', () => deleteSupplierItem(${s.id}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
+            <h4 class="font-black text-slate-800 text-sm">${tlEsc(s.company)}</h4>
+            <button onclick="requirePermission('suppliers_mgmt', () => deleteSupplierItem(${Number(s.id) || 0}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
           </div>
-          <p class="text-slate-600 font-bold">${s.specialty}</p>
-          <p class="text-sky-600 font-bold"><i class="fa-solid fa-phone ml-1"></i>${s.contact}</p>
+          <p class="text-slate-600 font-bold">${tlEsc(s.specialty)}</p>
+          <p class="text-sky-600 font-bold"><i class="fa-solid fa-phone ml-1"></i>${tlEsc(s.contact)}</p>
         </div>
       `).join("");
     }
@@ -11158,13 +11178,13 @@
       if (!state.mergeShifts) {
         tbody.innerHTML = state.shifts.map(s => `
           <tr>
-            <td class="py-2.5 px-3">${s.name} ${s.approved ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px]">معتمد ✓</span>' : ''}</td>
-            <td class="py-2.5 px-3 text-sky-600">${s.emp_id}</td>
-            <td class="py-2.5 px-3">${s.period}</td>
-            <td class="py-2.5 px-3">${s.bench}</td>
-            <td class="py-2.5 px-3">${s.days}</td>
+            <td class="py-2.5 px-3">${tlEsc(s.name)} ${s.approved ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px]">معتمد ✓</span>' : ''}</td>
+            <td class="py-2.5 px-3 text-sky-600">${tlEsc(s.emp_id)}</td>
+            <td class="py-2.5 px-3">${tlEsc(s.period)}</td>
+            <td class="py-2.5 px-3">${tlEsc(s.bench)}</td>
+            <td class="py-2.5 px-3">${tlEsc(s.days)}</td>
             <td class="py-2.5 px-3 text-center no-print">
-              <button onclick="requirePermission('shifts_edit', () => deleteShiftItem(${s.id}))" class="text-red-500"><i class="fa-solid fa-trash-can"></i></button>
+              <button onclick="requirePermission('shifts_edit', () => deleteShiftItem(${Number(s.id) || 0}))" class="text-red-500"><i class="fa-solid fa-trash-can"></i></button>
             </td>
           </tr>
         `).join("");
@@ -11178,11 +11198,11 @@
         });
         tbody.innerHTML = Object.values(grouped).map(g => `
           <tr class="bg-purple-50/40">
-            <td class="py-2.5 px-3 text-purple-900">${g.names.join(" + ")}</td>
-            <td class="py-2.5 px-3 text-sky-600">${g.ids.join(", ")}</td>
-            <td class="py-2.5 px-3">${g.period}</td>
-            <td class="py-2.5 px-3">${g.bench}</td>
-            <td class="py-2.5 px-3">${g.days}</td>
+            <td class="py-2.5 px-3 text-purple-900">${g.names.map(tlEsc).join(" + ")}</td>
+            <td class="py-2.5 px-3 text-sky-600">${g.ids.map(tlEsc).join(", ")}</td>
+            <td class="py-2.5 px-3">${tlEsc(g.period)}</td>
+            <td class="py-2.5 px-3">${tlEsc(g.bench)}</td>
+            <td class="py-2.5 px-3">${tlEsc(g.days)}</td>
             <td class="py-2.5 px-3 text-center text-purple-700">مدمج</td>
           </tr>
         `).join("");
@@ -11705,7 +11725,7 @@
         return;
       }
       const select = document.getElementById("matrixStaffSelect");
-      select.innerHTML = state.staff.map(s => `<option value="${s.emp_id}">${s.name} (${s.emp_id}) - ${s.section}</option>`).join("");
+      select.innerHTML = state.staff.map(s => `<option value="${tlEsc(s.emp_id)}">${tlEsc(s.name)} (${tlEsc(s.emp_id)}) - ${tlEsc(s.section)}</option>`).join("");
       loadStaffPermissionsInMatrix();
       openModal("permissionsMatrixModal");
     }
@@ -12195,7 +12215,7 @@
       if (emailEl) emailEl.value = (found && found.email && found.email !== "-") ? found.email : "";
     }
 
-    function saveIdentityForm(e) {
+    async function saveIdentityForm(e) {
       e.preventDefault();
       const empIdInp = document.getElementById("idManualEmpId");
       const pinInp = document.getElementById("smartPinLookupInput");
@@ -12204,8 +12224,6 @@
 
       const emp_id = normalizeDigits(empIdInp?.value || pinInp?.value || "");
       const rawPassword = String(passInp?.value || "").trim();
-      const passwordNorm = normalizeDigits(rawPassword);
-      const found = state.staff.find(s => normalizeDigits(s.emp_id) === emp_id);
 
       const showErr = (msg) => {
         if (errBox) {
@@ -12214,49 +12232,57 @@
         }
       };
 
-      if (!emp_id || !found) {
-        showErr("⚠️ الرقم الوظيفي غير مسجل في قاعدة بيانات الموظفين.");
-        empIdInp?.focus();
-        return;
-      }
-      const expectedPassword = getExpectedEmployeePassword(found.emp_id);
-      if (!rawPassword || (rawPassword !== expectedPassword && passwordNorm !== expectedPassword)) {
-        showErr("⚠️ كلمة المرور غير صحيحة — أدخل كلمة المرور المعتمدة أو الرقم الوظيفي.");
-        if (passInp) {
-          passInp.value = "";
-          passInp.focus();
-        }
+      if (!emp_id || !rawPassword) {
+        showErr("⚠️ يرجى إدخال الرقم الوظيفي وكلمة المرور.");
+        (emp_id ? passInp : empIdInp)?.focus();
         return;
       }
 
-      if (errBox) {
-        errBox.textContent = "";
-        errBox.classList.add("hidden");
-      }
-      if (passInp) passInp.value = "";
-      if (String(found.emp_id).trim() === "32726") {
-        // Exchange verified Admin credentials for a signed server Admin session token
-        fetch("/api/admin/auth", {
+      try {
+        const res = await fetch("/api/auth/login", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ emp_id: "32726", password: rawPassword })
-        })
-          .then(r => r.json())
-          .then(data => {
-            if (data && data.success && data.token) {
-              sessionStorage.setItem("technolab_admin_token_v1", data.token);
-              broadcastAuthStatusToParent();
-            }
-          })
-          .catch(() => {});
-      } else {
-        sessionStorage.removeItem("technolab_admin_token_v1");
+          body: JSON.stringify({ emp_id, password: rawPassword })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success || !data.user) {
+          showErr(data.error || "⚠️ بيانات الدخول غير صحيحة.");
+          if (passInp) {
+            passInp.value = "";
+            passInp.focus();
+          }
+          return;
+        }
+        if (errBox) {
+          errBox.textContent = "";
+          errBox.classList.add("hidden");
+        }
+        if (passInp) passInp.value = "";
+        if (data.token) {
+          sessionStorage.setItem("technolab_session_token_v1", data.token);
+        }
+        if (data.adminToken) {
+          sessionStorage.setItem("technolab_admin_token_v1", data.adminToken);
+        } else {
+          sessionStorage.removeItem("technolab_admin_token_v1");
+        }
+        const found = state.staff.find(s => normalizeDigits(s.emp_id) === emp_id) || data.user;
+        switchActiveAccount(found.name || data.user.name, found.emp_id || emp_id, found.role || data.user.role, true);
+        broadcastAuthStatusToParent();
+        closeModal("identityModal");
+        if (typeof syncWithCloud === "function") {
+          syncWithCloud(true, false);
+        }
+        if (data.mustChangePassword && typeof showToast === "function") {
+          showToast("🔐 يُرجى تغيير كلمة المرور الافتراضية لحسابك من الإعدادات فوراً.", "fa-shield-halved text-amber-400", 5000);
+        }
+      } catch {
+        showErr("⚠️ تعذر الاتصال بالخادم للتحقق من بيانات الدخول.");
       }
-      switchActiveAccount(found.name, found.emp_id, found.role, true);
-      closeModal("identityModal");
     }
 
-    function handleChangeOwnPassword(e) {
+    async function handleChangeOwnPassword(e) {
       e.preventDefault();
       if (!isUserAuthenticated()) {
         openAuthGateModal();
@@ -12280,15 +12306,10 @@
       const currentPwd = String(curInp?.value || "").trim();
       const newPwd = String(newInp?.value || "").trim();
       const confPwd = String(confInp?.value || "").trim();
+      const minLen = empId === "32726" ? 10 : 8;
 
-      const expectedCur = getExpectedEmployeePassword(empId);
-      if (currentPwd !== expectedCur && normalizeDigits(currentPwd) !== expectedCur) {
-        showMsg("⚠️ كلمة المرور الحالية غير صحيحة.", false);
-        curInp?.focus();
-        return;
-      }
-      if (newPwd.length < 4) {
-        showMsg("⚠️ يجب أن تتكون كلمة المرور الجديدة من 4 خانات على الأقل.", false);
+      if (newPwd.length < minLen) {
+        showMsg(`⚠️ يجب أن تتكون كلمة المرور الجديدة من ${minLen} خانات على الأقل.`, false);
         newInp?.focus();
         return;
       }
@@ -12298,42 +12319,65 @@
         return;
       }
 
-      if (!state.staffPasswords || typeof state.staffPasswords !== "object") {
-        state.staffPasswords = {};
-      }
-      state.staffPasswords[empId] = newPwd;
-      logAudit(`قام الموظف ${state.activeUser.name} (${empId}) بتغيير كلمة مروره بنجاح`);
-      e.target.reset();
-      saveState();
-      showMsg("✅ تم تغيير كلمة المرور وحفظها سحابياً بنجاح.", true);
-      if (typeof showToast === "function") {
-        showToast("🔐 تم تحديث كلمة المرور لحسابك بنجاح!", "fa-lock text-emerald-400", 3500);
+      try {
+        const res = await fetch("/api/auth/change-password", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            currentPassword: currentPwd,
+            newPassword: newPwd,
+            confirmPassword: confPwd
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          showMsg(data.error || "⚠️ تعذر تحديث كلمة المرور.", false);
+          curInp?.focus();
+          return;
+        }
+        e.target.reset();
+        showMsg("✅ تم تغيير كلمة المرور وتشفيرها سحابياً بنجاح.", true);
+        if (typeof showToast === "function") {
+          showToast("🔐 تم تحديث كلمة المرور لحسابك بنجاح!", "fa-lock text-emerald-400", 3500);
+        }
+      } catch {
+        showMsg("⚠️ تعذر الاتصال بالخادم لتحديث كلمة المرور.", false);
       }
     }
 
-    function resetEmployeePassword(empId) {
+    async function resetEmployeePassword(empId) {
       if (!isJamalAdminUser()) return;
       const cleanId = normalizeDigits(empId);
       const found = state.staff.find(s => normalizeDigits(s.emp_id) === cleanId);
       if (!found) return;
-      if (!state.staffPasswords) state.staffPasswords = {};
       if (cleanId === "32726") {
-        state.staffPasswords["32726"] = "admin0000";
-        logAudit(`إعادة تعيين كلمة مرور الأدمن (32726) إلى كلمة المرور المعتمدة`);
-      } else {
-        delete state.staffPasswords[cleanId];
-        window.__pendingPasswordResetEmpId = cleanId;
-        logAudit(`إعادة تعيين كلمة مرور الموظف ${found.name} (${cleanId}) إلى الرقم الوظيفي بواسطة جمال`);
+        if (typeof showToast === "function") {
+          showToast("🔐 استخدم خيار تغيير كلمة المرور أو الاسترداد الآمن لتحديث كلمة مرور الأدمن.", "fa-shield-halved text-amber-400", 4000);
+        }
+        return;
       }
-      saveState();
-      if (typeof showToast === "function") {
-        showToast(
-          cleanId === "32726"
-            ? "🔑 تم إعادة تعيين كلمة مرور الأدمن (32726) إلى كلمة المرور المعتمدة."
-            : `🔑 تم إعادة تعيين كلمة مرور (${found.name}) إلى رقمه الوظيفي (${cleanId})`,
-          "fa-key text-amber-400",
-          3500
-        );
+      try {
+        const res = await fetch("/api/admin/staff-permissions", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ action: "reset_password", emp_id: cleanId })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          if (typeof showToast === "function") {
+            showToast(data.error || "تعذر إعادة تعيين كلمة المرور.", "fa-triangle-exclamation text-rose-400", 3500);
+          }
+          return;
+        }
+        if (typeof showToast === "function") {
+          showToast(`🔑 تم إعادة تعيين كلمة مرور (${found.name}) بواسطة الخادم.`, "fa-key text-amber-400", 3500);
+        }
+      } catch {
+        if (typeof showToast === "function") {
+          showToast("تعذر الاتصال بالخادم.", "fa-triangle-exclamation text-rose-400", 3000);
+        }
       }
     }
 
@@ -12346,7 +12390,7 @@
     const pendingOwnerGoogleRequests = new Map();
 
     window.addEventListener("message", (event) => {
-      if (event.origin && event.origin !== window.location.origin) return;
+      if (event.origin !== window.location.origin) return;
       if (event.data && event.data.type === "TECHNOLAB_OWNER_GOOGLE_ID_TOKEN_RESULT") {
         const reqId = event.data.requestId;
         const resolver = pendingOwnerGoogleRequests.get(reqId);
@@ -13743,10 +13787,10 @@
         let cmdFeedback = "";
         if (result && result.data && result.data.command) {
           const execRes = executeAICommandObject(result.data.command);
-          if (execRes) cmdFeedback = `<div class="p-2.5 mb-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-black">${execRes}</div>`;
+          if (execRes) cmdFeedback = `<div class="p-2.5 mb-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-black">${tlEsc(execRes)}</div>`;
         }
         const replyTxt = result.reply || result.message || "تم تنفيذ ومراجعة طلبك وفق معايير CBAHI و CAP المعتمدة في مستشفى الحياة أبها.";
-        box.innerHTML = `${cmdFeedback}<div class="whitespace-pre-line">${replyTxt}</div>`;
+        box.innerHTML = `${cmdFeedback}<div class="whitespace-pre-line">${tlEsc(replyTxt)}</div>`;
       } catch (err) {
         box.innerHTML = `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">🤖 المحرك المحلي نشط ويعمل بكامل طاقته! لتنفيذ أوامر مباشرة جرب قول أو كتابة: <b>"تشغيل مثال Lot-to-Lot"</b> أو <b>"اعتمد صيانة السبت و conCC"</b>.</div>`;
       } finally {
@@ -13801,14 +13845,12 @@
               usedDelta = true;
               res = await fetch(`${CLOUD_API}/delta`, {
                 method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  ...(actorEmpId ? { "X-Actor-Emp-Id": actorEmpId } : {}),
-                },
-                body: JSON.stringify({ patch: deltaPlan.patch, actorEmpId }),
+                credentials: "same-origin",
+                headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ patch: deltaPlan.patch }),
               });
               // Fallback transparently to full sync if delta endpoint is unavailable or rejected
-              if (!res.ok && res.status !== 403) {
+              if (!res.ok && res.status !== 403 && res.status !== 401) {
                 usedDelta = false;
                 res = null;
               }
@@ -13817,15 +13859,13 @@
             if (!res) {
               const payloadToPush = {
                 ...state,
-                ...(hasResetFlag ? { _explicitPasswordResetEmpId: window.__pendingPasswordResetEmpId } : {}),
                 activeUser: { name: "Synced", emp_id: "", email: "", role: "staff", permissions: [] }
               };
+              delete payloadToPush.staffPasswords;
               res = await fetch(CLOUD_API, {
                 method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  ...(actorEmpId ? { "X-Actor-Emp-Id": actorEmpId } : {}),
-                },
+                credentials: "same-origin",
+                headers: getAuthHeaders({ "Content-Type": "application/json" }),
                 body: JSON.stringify(payloadToPush)
               });
             }
@@ -13873,8 +13913,14 @@
 
             const res = await fetch(CLOUD_API, {
               cache: "no-store",
-              headers: condHeaders,
+              credentials: "same-origin",
+              headers: getAuthHeaders(condHeaders),
             });
+
+            if (res.status === 401) {
+              updateSyncStatusUI("offline", "سجّل الدخول للمزامنة");
+              return;
+            }
 
             if (res.status === 304) {
               const tStr = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -17833,7 +17879,7 @@ const BASE_CAP_TEA_MASTER_DB = [
             <tbody>
               ${kpis.map((k, i) => `
                 <tr>
-                  <td>${i+1}</td><td>${k.code}</td><td style="text-align:right;">${k.name}</td><td>${k.target}${k.unit}</td><td>${k.actual}${k.unit}</td>
+                  <td>${i+1}</td><td>${tlEsc(k.code)}</td><td style="text-align:right;">${tlEsc(k.name)}</td><td>${tlEsc(k.target)}${tlEsc(k.unit)}</td><td>${tlEsc(k.actual)}${tlEsc(k.unit)}</td>
                   <td style="color:${isKpiAchieved(k)?'#166534':'#991b1b'};">${isKpiAchieved(k)?'محقق للهدف (Pass)':'يحتاج CAPA'}</td>
                 </tr>
               `).join("")}
@@ -18349,7 +18395,11 @@ const BASE_CAP_TEA_MASTER_DB = [
       if (!sess || !sess.emp_id) return;
       try {
         const role = encodeURIComponent(sess.staffRecord?.role || state.activeUser?.role || "staff");
-        const res = await fetch(`/api/governance/effective?emp_id=${encodeURIComponent(sess.emp_id)}&role=${role}`, { cache: "no-store" });
+        const res = await fetch("/api/governance/effective", {
+          cache: "no-store",
+          credentials: "same-origin",
+          headers: getAuthHeaders()
+        });
         if (!res.ok) return;
         const data = await res.json();
         if (data && data.effective) {
@@ -18365,7 +18415,8 @@ const BASE_CAP_TEA_MASTER_DB = [
       try {
         fetch("/api/sessions/heartbeat", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             emp_id: String(sess.emp_id),
             name: String(sess.staffRecord?.name || state.activeUser?.name || sess.emp_id),

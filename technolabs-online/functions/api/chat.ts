@@ -1,17 +1,9 @@
 // Cloudflare Pages Function at /api/chat
-// Multi-turn role-based clinical & DevOps AI assistant with zero-cost local fallback
+// Authenticated multi-turn role-based clinical & DevOps AI assistant with zero-cost local fallback
 
-interface Env {
-  GEMINI_API_KEY?: string;
-}
+import { buildCorsHeaders, jsonResponse, verifySessionEdge, type EdgeEnv } from "./_governance";
 
 type ChatRole = "quality" | "inventory" | "devops";
-
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
 
 const ROLE_PROMPTS: Record<ChatRole, string> = {
   quality:
@@ -36,10 +28,15 @@ function buildLocalChatFallback(message: string, role: ChatRole): string {
   return "المحرك المحلي لـ TechnoLabs نشط وجاهز. يمكنك الاستفسار عن قواعد Westgard أو CLIA 2024 TEa أو مخزون الكواشف أو إعدادات Cloudflare و GitHub. (لتفعيل إجابات Gemini السحابية أضف GEMINI_API_KEY في متغيرات Cloudflare Pages).";
 }
 
-export const onRequestOptions = async () => new Response(null, { headers: CORS_HEADERS });
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "POST, OPTIONS") });
 
-export const onRequestPost = async (context: { request: Request; env: Env }) => {
+export const onRequestPost = async (context: { request: Request; env: EdgeEnv }) => {
   const { request, env } = context;
+  const session = await verifySessionEdge(env, request);
+  if (!session.valid || !session.empId) {
+    return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+  }
 
   try {
     const body = (await request.json()) as {
@@ -50,32 +47,34 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
       liveContext?: string;
     };
 
-    const message = String(body?.message || "").trim();
+    const message = String(body?.message || "").trim().slice(0, 4000);
     const chatRole: ChatRole =
       body?.chatRole === "inventory" || body?.chatRole === "devops" ? body.chatRole : "quality";
 
     if (!message) {
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           reply: "يرجى كتابة سؤالك أو طلبك الطبي أو التقني.",
           model: "local-rules-v1",
           source: "local_rule_engine",
           chatRole,
-        }),
-        { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+        },
+        200,
+        request
       );
     }
 
     const apiKey = env.GEMINI_API_KEY;
     if (!apiKey) {
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           reply: buildLocalChatFallback(message, chatRole),
           model: "local-rules-v1",
           source: "local_fallback",
           chatRole,
-        }),
-        { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+        },
+        200,
+        request
       );
     }
 
@@ -85,7 +84,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         : "gemini-4-hydrogen";
 
     const systemText = body?.liveContext
-      ? `${ROLE_PROMPTS[chatRole]}\n\nسياق النظام:\n${body.liveContext}`
+      ? `${ROLE_PROMPTS[chatRole]}\n\nسياق النظام:\n${String(body.liveContext).slice(0, 6000)}`
       : ROLE_PROMPTS[chatRole];
 
     const contents = [
@@ -93,16 +92,20 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         .filter((h) => h && typeof h.text === "string" && h.text.trim())
         .map((h) => ({
           role: h.role === "model" ? "model" : "user",
-          parts: [{ text: String(h.text) }],
+          parts: [{ text: String(h.text).slice(0, 2000) }],
         })),
       { role: "user", parts: [{ text: message }] },
     ];
 
     const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "aistudio-build" },
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "aistudio-build",
+          "x-goog-api-key": apiKey,
+        },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemText }] },
           contents,
@@ -111,15 +114,16 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     );
 
     if (!geminiRes.ok) {
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           reply: buildLocalChatFallback(message, chatRole),
           model: "local-rules-v1",
           source: "local_fallback",
           chatRole,
           error: `GEMINI_HTTP_${geminiRes.status}`,
-        }),
-        { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+        },
+        200,
+        request
       );
     }
 
@@ -128,25 +132,27 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     };
     const reply = aiJson?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
 
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         reply: reply || buildLocalChatFallback(message, chatRole),
         model,
         source: reply ? "gemini_free_tier" : "local_fallback",
         chatRole,
-      }),
-      { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+      },
+      200,
+      request
     );
   } catch (err) {
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         reply: "تعذر تنفيذ المحادثة السحابية حالياً؛ يستمر المحرك المحلي بالعمل فوراً.",
         model: "local-rules-v1",
         source: "local_fallback",
         chatRole: "quality",
         error: err instanceof Error ? err.message : "Chat error",
-      }),
-      { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+      },
+      500,
+      request
     );
   }
 };

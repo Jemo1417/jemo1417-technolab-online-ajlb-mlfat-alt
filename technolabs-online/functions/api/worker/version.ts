@@ -1,24 +1,10 @@
 // Cloudflare Pages Function at /api/worker/version
-// Returns lightweight state version metadata for zero-overhead polling
+// Returns lightweight state version metadata (Authenticated)
 
-interface Env {
-  TECHNOLAB_KV?: {
-    get(key: string): Promise<string | null>;
-  };
-  DB?: {
-    prepare(query: string): {
-      first<T = Record<string, unknown>>(): Promise<T | null>;
-    };
-  };
-}
+import { buildCorsHeaders, jsonResponse, verifySessionEdge, type EdgeEnv } from "../_governance";
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
-
-export const onRequestOptions = async () => new Response(null, { headers: CORS_HEADERS });
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "GET, OPTIONS") });
 
 function computeFastHashEdge(text: string): string {
   let h = 2166136261;
@@ -29,25 +15,34 @@ function computeFastHashEdge(text: string): string {
   return (h >>> 0).toString(16).padStart(8, "0") + "_" + text.length.toString(16);
 }
 
-export const onRequestGet = async (context: { env: Env }) => {
-  const { env } = context;
+export const onRequestGet = async (context: { request: Request; env: EdgeEnv }) => {
+  const { request, env } = context;
+  const session = await verifySessionEdge(env, request);
+  if (!session.valid) {
+    return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+  }
 
   if (env.TECHNOLAB_KV) {
     const metaRaw = await env.TECHNOLAB_KV.get("master_state_meta");
     if (metaRaw) {
       return new Response(metaRaw, {
-        headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
+        headers: {
+          ...buildCorsHeaders(request, "GET, OPTIONS"),
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        },
       });
     }
     const kvData = await env.TECHNOLAB_KV.get("master_state");
     if (kvData) {
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           empty: false,
           versionHash: computeFastHashEdge(kvData),
           updatedAt: new Date().toISOString(),
-        }),
-        { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+        },
+        200,
+        request
       );
     }
   }
@@ -58,13 +53,14 @@ export const onRequestGet = async (context: { env: Env }) => {
         "SELECT state_json, updated_at FROM app_state WHERE state_key = 'master_state'"
       ).first<{ state_json?: string; updated_at?: string }>();
       if (row && row.state_json) {
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             empty: false,
             versionHash: computeFastHashEdge(row.state_json),
             updatedAt: row.updated_at || new Date().toISOString(),
-          }),
-          { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+          },
+          200,
+          request
         );
       }
     } catch {
@@ -72,8 +68,5 @@ export const onRequestGet = async (context: { env: Env }) => {
     }
   }
 
-  return new Response(
-    JSON.stringify({ empty: true, versionHash: "", updatedAt: null }),
-    { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } }
-  );
+  return jsonResponse({ empty: true, versionHash: "", updatedAt: null }, 200, request);
 };

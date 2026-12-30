@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { getSessionAuthHeaders } from "../lib/authHeaders";
 import {
   Package,
   Search,
@@ -210,7 +211,7 @@ export function InventoryDashboard() {
       }
       const res = await fetch("/api/inventory/sync-queue", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ items }),
       });
       const data = await res.json();
@@ -255,7 +256,10 @@ export function InventoryDashboard() {
     let active = true;
     const loadWorkerHistory = async () => {
       try {
-        const res = await fetch("/api/worker", { cache: "no-store" });
+        const res = await fetch("/api/worker", {
+          cache: "no-store",
+          headers: getSessionAuthHeaders(),
+        });
         if (!res.ok) return;
         const payload = await res.json();
         const stateObj = (payload?.data ?? payload) as Record<string, unknown>;
@@ -349,7 +353,7 @@ export function InventoryDashboard() {
       try {
         const res = await fetch("/api/inventory/sync-queue", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ items: [action] }),
         });
         if (res.ok) {
@@ -412,7 +416,7 @@ export function InventoryDashboard() {
       try {
         const res = await fetch("/api/inventory/sync-queue", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ items: [action] }),
         });
         if (res.ok) {
@@ -473,7 +477,10 @@ export function InventoryDashboard() {
       let currentMaster = workerMasterState;
       if (includeWorkerArchive && !currentMaster && navigator.onLine) {
         try {
-          const workerRes = await fetch("/api/worker", { cache: "no-store" });
+          const workerRes = await fetch("/api/worker", {
+            cache: "no-store",
+            headers: getSessionAuthHeaders(),
+          });
           if (workerRes.ok) {
             const data = (await workerRes.json()) as Record<string, unknown>;
             if (data && !data.empty) {

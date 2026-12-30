@@ -40,9 +40,14 @@ export function getAppBaseUrl(req?: Request): string {
     return envUrl.replace(/\/$/, "");
   }
   if (req) {
-    const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "http";
-    const host = req.get("host") || "localhost:3000";
-    return `${proto}://${host}`;
+    const rawProto = String((req.headers["x-forwarded-proto"] as string) || req.protocol || "http")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === "https" ? "https" : "http";
+    const rawHost = String(req.get("host") || "").trim();
+    const safeHost = /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost) ? rawHost : "localhost:3000";
+    return `${proto}://${safeHost}`;
   }
   return "http://localhost:3000";
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { getSessionAuthHeaders } from "../lib/authHeaders";
 import { MessageSquare, Send, Trash2, X } from "lucide-react";
 
 export type ChatRole = "quality" | "inventory" | "devops";
@@ -107,7 +108,7 @@ export const GeminiChatDrawer: React.FC<GeminiChatDrawerProps> = ({
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           message: trimmed,
           history: nextHistory,

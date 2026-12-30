@@ -1,29 +1,23 @@
 // Cloudflare Pages Function at /api/inventory/sync-queue
-// Persists offline PWA reagent adjustments and additions into Cloudflare KV & D1
+// Persists offline PWA reagent adjustments and additions into Cloudflare KV & D1 (Authenticated)
 
-interface Env {
-  TECHNOLAB_KV?: {
-    get(key: string): Promise<string | null>;
-    put(key: string, value: string): Promise<void>;
-  };
-  DB?: {
-    prepare(query: string): {
-      first<T = Record<string, unknown>>(): Promise<T | null>;
-      bind(...values: unknown[]): { run(): Promise<unknown> };
-    };
-  };
-}
+import {
+  buildCorsHeaders,
+  jsonResponse,
+  resolveEffectiveAccessEdge,
+  verifySessionEdge,
+  type EdgeEnv,
+} from "../_governance";
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "POST, OPTIONS") });
 
-export const onRequestOptions = async () => new Response(null, { headers: CORS_HEADERS });
-
-export const onRequestPost = async (context: { request: Request; env: Env }) => {
+export const onRequestPost = async (context: { request: Request; env: EdgeEnv }) => {
   const { request, env } = context;
+  const session = await verifySessionEdge(env, request);
+  if (!session.valid || !session.empId) {
+    return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+  }
 
   try {
     const body = (await request.json()) as {
@@ -31,10 +25,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     };
     const items = body?.items;
     if (!Array.isArray(items)) {
-      return new Response(JSON.stringify({ error: "Invalid items array" }), {
-        status: 400,
-        headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-      });
+      return jsonResponse({ error: "Invalid items array" }, 400, request);
     }
 
     let currentMaster: Record<string, unknown> = {};
@@ -54,6 +45,27 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
           currentMaster = JSON.parse(row.state_json) as Record<string, unknown>;
         }
       } catch {}
+    }
+
+    if (!session.isAdmin) {
+      const eff = resolveEffectiveAccessEdge(currentMaster.accessGovernance, {
+        emp_id: session.empId,
+        role: session.role,
+      });
+      if (eff.maintenanceBlocked || eff.suspended || eff.globalReadOnly) {
+        return jsonResponse(
+          {
+            success: false,
+            error: eff.maintenanceBlocked
+              ? eff.maintenanceMessage
+              : eff.suspended
+                ? "حسابك موقوف مؤقتاً بواسطة الأدمن."
+                : eff.globalReadOnlyReason,
+          },
+          403,
+          request
+        );
+      }
     }
 
     let inventory = Array.isArray(currentMaster.inventory)
@@ -120,19 +132,21 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
       }
     }
 
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         success: true,
         flushedCount: items.length,
         updatedAt,
         versionHash: `edge_${serialized.length}`,
-      }),
-      { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+      },
+      200,
+      request
     );
   } catch (err) {
-    return new Response(
-      JSON.stringify({ error: err instanceof Error ? err.message : "Inventory sync failed" }),
-      { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Inventory sync failed" },
+      500,
+      request
     );
   }
 };

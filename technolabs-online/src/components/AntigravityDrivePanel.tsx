@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { getAdminAuthHeaders } from "../lib/authHeaders";
 import {
   Check,
   CloudUpload,
@@ -61,7 +62,7 @@ export const AntigravityDrivePanel: React.FC<AntigravityDrivePanelProps> = ({
   onError,
 }) => {
   const [manifest, setManifest] = useState<ManifestSummary | null>(null);
-  const [shareMode, setShareMode] = useState<AntigravityShareMode>("anyone");
+  const [shareMode, setShareMode] = useState<AntigravityShareMode>("user");
   const [collaboratorEmail, setCollaboratorEmail] = useState("");
   const [saveToFirestore, setSaveToFirestore] = useState(true);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -72,7 +73,10 @@ export const AntigravityDrivePanel: React.FC<AntigravityDrivePanelProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetch("/api/devops/export-manifest", { cache: "no-store" })
+    fetch("/api/devops/export-manifest", {
+      cache: "no-store",
+      headers: getAdminAuthHeaders(),
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data && data.ok) {

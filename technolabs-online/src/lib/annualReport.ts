@@ -213,7 +213,10 @@ export function buildAnnualReportData(
 }
 
 function escapeCsvCell(val: string | number): string {
-  const str = String(val ?? "");
+  let str = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }
 

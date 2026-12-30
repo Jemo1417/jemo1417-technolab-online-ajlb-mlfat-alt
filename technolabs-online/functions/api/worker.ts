@@ -1,27 +1,23 @@
 // Cloudflare Pages Function (Free Tier optimized) at /api/worker
-// 1. Local clinical rule engine first (zero AI API quota burn) + optional gemini-4-hydrogen fallback
-// 2. Deduplicated KV + D1 master_state sync + relational D1 tables sync (schema.sql)
+// 1. Authenticated access + protected-key enforcement
+// 2. Local clinical rule engine first (zero AI API quota burn) + optional gemini-4-hydrogen fallback
+// 3. Deduplicated KV + D1 master_state sync + relational D1 tables sync (schema.sql)
 
-interface Env {
-  TECHNOLAB_KV?: {
-    get(key: string): Promise<string | null>;
-    put(key: string, value: string): Promise<void>;
-  };
-  DB?: {
-    prepare(query: string): {
-      first<T = Record<string, unknown>>(): Promise<T | null>;
-      bind(...values: unknown[]): { run(): Promise<unknown> };
-    };
+import {
+  ADMIN_ONLY_STATE_KEYS,
+  buildCorsHeaders,
+  jsonResponse,
+  resolveEffectiveAccessEdge,
+  sanitizeMasterStateEdge,
+  stripProtectedEdgePatchKeys,
+  verifySessionEdge,
+  type EdgeEnv,
+} from "./_governance";
+
+type Env = EdgeEnv & {
+  DB?: EdgeEnv["DB"] & {
     batch?(statements: unknown[]): Promise<unknown>;
   };
-  GEMINI_API_KEY?: string;
-}
-
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, If-None-Match, X-Actor-Emp-Id",
-  "Access-Control-Expose-Headers": "ETag, X-State-Hash",
 };
 
 function computeFastHashEdge(text: string): string {
@@ -73,46 +69,59 @@ function runLocalRuleFirst(payload: Record<string, unknown>): { matched: boolean
   return { matched: false };
 }
 
-export const onRequestOptions = async () => {
-  return new Response(null, { headers: CORS_HEADERS });
+export const onRequestOptions = async (context: { request: Request }) => {
+  return new Response(null, { status: 204, headers: buildCorsHeaders(context.request) });
 };
 
-export const onRequestGet = async (context: { request?: Request; env: Env }) => {
+export const onRequestGet = async (context: { request: Request; env: Env }) => {
   const { env, request } = context;
+  const corsHeaders = buildCorsHeaders(request);
+  const session = await verifySessionEdge(env, request);
+  if (!session.valid || !session.empId) {
+    return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+  }
   const url = request?.url ? new URL(request.url) : null;
   const metaOnly = url?.searchParams.get("meta") === "1";
   const ifNoneMatch = (request?.headers.get("If-None-Match") || "").replace(/^W\//, "").trim();
+  const scope = session.isAdmin ? "admin" : "staff";
 
   if (env.TECHNOLAB_KV) {
     if (metaOnly) {
       const cachedMeta = await env.TECHNOLAB_KV.get("master_state_meta");
       if (cachedMeta) {
         return new Response(cachedMeta, {
-          headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
+          headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" },
         });
       }
     }
     const kvData = await env.TECHNOLAB_KV.get("master_state");
     if (kvData) {
       const versionHash = computeFastHashEdge(kvData);
-      const etag = `"${versionHash}"`;
+      const etag = `"${versionHash}-${scope}"`;
       if (metaOnly) {
         return new Response(
           JSON.stringify({ empty: false, versionHash, updatedAt: new Date().toISOString() }),
-          { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+          { headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" } }
         );
       }
       if (ifNoneMatch && ifNoneMatch === etag) {
         return new Response(null, {
           status: 304,
-          headers: { ...CORS_HEADERS, ETag: etag, "X-State-Hash": versionHash, "Cache-Control": "no-cache" },
+          headers: { ...corsHeaders, ETag: etag, "X-State-Hash": versionHash, "Cache-Control": "no-store" },
         });
       }
-      return new Response(kvData, {
+      let safePayload = "{}";
+      try {
+        const parsed = JSON.parse(kvData) as Record<string, unknown>;
+        safePayload = JSON.stringify(sanitizeMasterStateEdge(parsed, Boolean(session.isAdmin)));
+      } catch {
+        return jsonResponse({ error: "Malformed state cache" }, 500, request);
+      }
+      return new Response(safePayload, {
         headers: {
-          ...CORS_HEADERS,
+          ...corsHeaders,
           "Content-Type": "application/json",
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-store",
           ETag: etag,
           "X-State-Hash": versionHash,
         },
@@ -127,24 +136,26 @@ export const onRequestGet = async (context: { request?: Request; env: Env }) => 
       ).first<{ state_json?: string }>();
       if (row?.state_json) {
         const versionHash = computeFastHashEdge(row.state_json);
-        const etag = `"${versionHash}"`;
+        const etag = `"${versionHash}-${scope}"`;
         if (metaOnly) {
           return new Response(
             JSON.stringify({ empty: false, versionHash, updatedAt: new Date().toISOString() }),
-            { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+            { headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" } }
           );
         }
         if (ifNoneMatch && ifNoneMatch === etag) {
           return new Response(null, {
             status: 304,
-            headers: { ...CORS_HEADERS, ETag: etag, "X-State-Hash": versionHash, "Cache-Control": "no-cache" },
+            headers: { ...corsHeaders, ETag: etag, "X-State-Hash": versionHash, "Cache-Control": "no-store" },
           });
         }
-        return new Response(row.state_json, {
+        const parsed = JSON.parse(row.state_json) as Record<string, unknown>;
+        const safePayload = JSON.stringify(sanitizeMasterStateEdge(parsed, Boolean(session.isAdmin)));
+        return new Response(safePayload, {
           headers: {
-            ...CORS_HEADERS,
+            ...corsHeaders,
             "Content-Type": "application/json",
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store",
             ETag: etag,
             "X-State-Hash": versionHash,
           },
@@ -157,12 +168,18 @@ export const onRequestGet = async (context: { request?: Request; env: Env }) => 
 
   return new Response(
     JSON.stringify({ empty: true, versionHash: "", version: "v3.5 Pro + Free-Tier Local AI" }),
-    { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+    { headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" } }
   );
 };
 
 export const onRequestPost = async (context: { request: Request; env: Env; waitUntil?: (p: Promise<unknown>) => void }) => {
   const { request, env } = context;
+  const CORS_HEADERS = buildCorsHeaders(request);
+
+  const session = await verifySessionEdge(env, request);
+  if (!session.valid || !session.empId) {
+    return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+  }
 
   try {
     const payload = (await request.json()) as Record<string, unknown>;
@@ -499,10 +516,14 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
       };
 
       const callGeminiModel = async (modelName: string) => {
-        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
         const aiReq = await fetch(geminiUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "User-Agent": "aistudio-build" },
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "aistudio-build",
+            "x-goog-api-key": apiKey,
+          },
           body: JSON.stringify({ contents: [{ parts }], generationConfig: buildGenerationConfig(modelName) }),
         });
         if (!aiReq.ok) return { ok: false as const, status: aiReq.status, data: null };
@@ -622,7 +643,7 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
       });
     }
 
-    // Protect saved staffPasswords from empty client overwrites & deduplicate writes
+    // Enforce governance & strictly protect server-authoritative fields (never trust X-Actor-Emp-Id)
     let existingMaster: Record<string, unknown> | null = null;
     const existingRawKv = env.TECHNOLAB_KV ? await env.TECHNOLAB_KV.get("master_state") : null;
     if (existingRawKv) {
@@ -634,29 +655,42 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
       } catch {}
     }
 
-    const cleanState: Record<string, unknown> = { ...payload };
-    const resetEmpId = typeof cleanState._explicitPasswordResetEmpId === "string" ? cleanState._explicitPasswordResetEmpId.trim() : "";
-    const explicitClearArchive = Boolean(cleanState._explicitClearArchive);
-    delete cleanState._explicitPasswordResetEmpId;
-    delete cleanState._explicitClearArchive;
-    const oldPwds = (existingMaster?.staffPasswords && typeof existingMaster.staffPasswords === "object")
-      ? (existingMaster.staffPasswords as Record<string, string>)
-      : {};
-    const newPwds = (cleanState.staffPasswords && typeof cleanState.staffPasswords === "object")
-      ? (cleanState.staffPasswords as Record<string, string>)
-      : {};
-    const mergedPwds: Record<string, string> = { ...oldPwds, ...newPwds };
-    if (resetEmpId) delete mergedPwds[resetEmpId];
-    cleanState.staffPasswords = mergedPwds;
+    if (existingMaster && !session.isAdmin) {
+      const eff = resolveEffectiveAccessEdge(existingMaster.accessGovernance, {
+        emp_id: session.empId,
+        role: session.role,
+      });
+      if (eff.maintenanceBlocked || eff.suspended || eff.globalReadOnly) {
+        return jsonResponse(
+          {
+            success: false,
+            error: eff.maintenanceBlocked
+              ? eff.maintenanceMessage
+              : eff.suspended
+                ? "حسابك موقوف مؤقتاً بواسطة الأدمن."
+                : eff.globalReadOnlyReason,
+          },
+          403,
+          request
+        );
+      }
+    }
 
-    if (!cleanState.accessGovernance && existingMaster?.accessGovernance) {
-      cleanState.accessGovernance = existingMaster.accessGovernance;
+    const strippedPayload = stripProtectedEdgePatchKeys(payload, false);
+    const cleanState: Record<string, unknown> = {
+      ...(existingMaster || {}),
+      ...strippedPayload,
+    };
+    // Always preserve server-authoritative protected fields on /api/worker sync
+    for (const key of ADMIN_ONLY_STATE_KEYS) {
+      if (existingMaster && Object.prototype.hasOwnProperty.call(existingMaster, key)) {
+        cleanState[key] = existingMaster[key];
+      } else {
+        delete cleanState[key];
+      }
     }
-    if (!cleanState.adminControls && existingMaster?.adminControls) {
-      cleanState.adminControls = existingMaster.adminControls;
-    }
-    if (!explicitClearArchive && (!Array.isArray(cleanState.deletedArchive) || cleanState.deletedArchive.length === 0) && Array.isArray(existingMaster?.deletedArchive) && existingMaster.deletedArchive.length > 0) {
-      cleanState.deletedArchive = existingMaster.deletedArchive;
+    if (existingMaster && Array.isArray(existingMaster.staff)) {
+      cleanState.staff = existingMaster.staff;
     }
     if (Array.isArray(cleanState.handovers)) {
       cleanState.handovers = (cleanState.handovers as Array<Record<string, unknown>>).map((h) => {

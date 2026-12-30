@@ -36,6 +36,8 @@ test("isTrustedOAuthOrigin permits technolabs.online, pages.dev, run.app, localh
     true
   );
   assert.equal(isTrustedOAuthOrigin("http://localhost:3000", "http://localhost:3000"), true);
+  assert.equal(isTrustedOAuthOrigin("https://evil.pages.dev", "https://technolabs.online"), false);
+  assert.equal(isTrustedOAuthOrigin("https://evil.run.app", "https://technolabs.online"), false);
   assert.equal(isTrustedOAuthOrigin("https://evil-example.com", "https://technolabs.online"), false);
   assert.equal(isTrustedOAuthOrigin("javascript:alert(1)", "https://technolabs.online"), false);
 });

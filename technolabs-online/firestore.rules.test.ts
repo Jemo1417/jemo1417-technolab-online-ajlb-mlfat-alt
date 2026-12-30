@@ -81,12 +81,17 @@ test("Dirty Dozen security invariants hold in firestore.rules and client guards"
   assert.match(rules, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rules, /incoming\(\)\.updatedAt == request\.time/);
 
-  // 11: Terminal state locking on archived notes
+  // 11: Terminal state locking on archived notes (edit and delete)
   assert.match(rules, /existing\(\)\.status != 'archived'/);
+  assert.match(
+    rules,
+    /allow delete:.*existing\(\)\.ownerId == request\.auth\.uid && existing\(\)\.status != 'archived'/
+  );
 
-  // 12: Cross-tenant PII read blocked & non-Google URLs rejected
+  // 12: Cross-tenant PII read blocked & restricted Google Workspace URL host allowlist
   assert.doesNotMatch(rules, /allow read:\s*if isSignedIn\(\)/);
   assert.doesNotMatch(rules, /allow list:\s*if isSignedIn\(\);/);
+  assert.match(rules, /\(docs\|drive\|sheets\|slides\|forms\|calendar\|tasks\|mail\)/);
   const xssLink = validateWorkspaceLinkInput({
     workspaceApp: "sheets",
     resourceId: "sheet_123",

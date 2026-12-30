@@ -470,6 +470,11 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       }
       setUnlockPwd("");
       setNeedsUnlock(false);
+      if (data.sessionToken) {
+        try {
+          window.sessionStorage.setItem("technolab_session_token_v1", data.sessionToken);
+        } catch {}
+      }
       onAdminTokenRefreshed?.(data.token);
       if (data.controls) setControls(data.controls);
       showBanner("تم التحقق من هوية الأدمن (32726) وفتح صلاحيات التحكم الكامل.", "success");
@@ -484,8 +489,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     setCheckingInfra(true);
     try {
       const [domRes, cfRes] = await Promise.all([
-        fetch("/api/domain/verify?domain=technolabs.online", { cache: "no-store" }),
-        fetch("/api/cloudflare/status", { cache: "no-store" }),
+        fetch("/api/domain/verify?domain=technolabs.online", { cache: "no-store", headers: adminHeaders() }),
+        fetch("/api/cloudflare/status", { cache: "no-store", headers: adminHeaders() }),
       ]);
       const dom = domRes.ok ? await domRes.json() : null;
       const cf = cfRes.ok ? await cfRes.json() : null;
@@ -507,8 +512,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   const fetchAllAdminData = useCallback(async () => {
     try {
       const [stateRes, metricsRes] = await Promise.all([
-        fetch("/api/worker", { cache: "no-store" }),
-        fetch("/api/sync/metrics", { cache: "no-store" }),
+        fetch("/api/worker", { cache: "no-store", headers: adminHeaders() }),
+        fetch("/api/sync/metrics", { cache: "no-store", headers: adminHeaders() }),
       ]);
       if (stateRes.ok) {
         const st = (await stateRes.json()) as Record<string, unknown>;
@@ -892,7 +897,10 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   }, [masterState, auditQuery, auditCat]);
 
   const exportAuditCsv = () => {
-    const escCell = (v: string) => (/[",]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const escCell = (v: string) => {
+      const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+      return /[",]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    };
     const lines = [
       ["الوقت", "المستخدم", "التصنيف", "العملية"].join(","),
       ...auditRows.map((r) => [r.time, r.user, r.cat, r.action].map(escCell).join(",")),

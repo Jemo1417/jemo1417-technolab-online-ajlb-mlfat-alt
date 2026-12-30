@@ -187,16 +187,27 @@ export function getStoredDatabaseVersion(): StoredDatabaseVersion {
   };
 }
 
+export interface MergeStateOptions {
+  trustedAdmin?: boolean;
+}
+
 export function mergeProtectedStateFields(
   currentMasterState: Record<string, unknown> | null,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  options: MergeStateOptions = {}
 ): Record<string, unknown> {
-  const cleanPayload: Record<string, unknown> = { ...payload };
+  const trustedAdmin = Boolean(options.trustedAdmin);
+  const cleanPayload: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    cleanPayload[k] = v;
+  }
+
   const resetEmpId =
-    typeof cleanPayload._explicitPasswordResetEmpId === "string"
+    trustedAdmin && typeof cleanPayload._explicitPasswordResetEmpId === "string"
       ? cleanPayload._explicitPasswordResetEmpId.trim()
       : "";
-  const explicitClearArchive = cleanPayload._explicitClearArchive === true;
+  const explicitClearArchive = trustedAdmin && cleanPayload._explicitClearArchive === true;
   delete cleanPayload._explicitPasswordResetEmpId;
   delete cleanPayload._explicitClearArchive;
 
@@ -204,15 +215,46 @@ export function mergeProtectedStateFields(
     currentMasterState?.staffPasswords && typeof currentMasterState.staffPasswords === "object"
       ? (currentMasterState.staffPasswords as Record<string, string>)
       : {};
-  const incomingPasswords =
-    cleanPayload.staffPasswords && typeof cleanPayload.staffPasswords === "object"
-      ? (cleanPayload.staffPasswords as Record<string, string>)
-      : {};
-  const mergedPasswords: Record<string, string> = { ...existingPasswords, ...incomingPasswords };
-  if (resetEmpId) {
-    delete mergedPasswords[resetEmpId];
+
+  if (trustedAdmin) {
+    const incomingPasswords =
+      cleanPayload.staffPasswords && typeof cleanPayload.staffPasswords === "object"
+        ? (cleanPayload.staffPasswords as Record<string, string>)
+        : {};
+    const mergedPasswords: Record<string, string> = { ...existingPasswords, ...incomingPasswords };
+    if (resetEmpId) {
+      delete mergedPasswords[resetEmpId];
+    }
+    cleanPayload.staffPasswords = mergedPasswords;
+  } else {
+    // Non-admin syncs can NEVER modify passwords, roles, governance, or system controls.
+    cleanPayload.staffPasswords = { ...existingPasswords };
+    if (currentMasterState?.accessGovernance) {
+      cleanPayload.accessGovernance = currentMasterState.accessGovernance;
+    } else {
+      delete cleanPayload.accessGovernance;
+    }
+    if (currentMasterState?.adminControls) {
+      cleanPayload.adminControls = currentMasterState.adminControls;
+    } else {
+      delete cleanPayload.adminControls;
+    }
+    if (Array.isArray(currentMasterState?.staff)) {
+      cleanPayload.staff = currentMasterState.staff;
+    }
+    if (Array.isArray(currentMasterState?.deletedArchive)) {
+      cleanPayload.deletedArchive = currentMasterState.deletedArchive;
+    } else {
+      delete cleanPayload.deletedArchive;
+    }
+    cleanPayload.adminPhone = currentMasterState?.adminPhone || "0505610803";
+    cleanPayload.labPhone = currentMasterState?.labPhone || "0543296054";
+    cleanPayload.waLabPhone = currentMasterState?.waLabPhone || "966543296054";
+    if (currentMasterState?.waTargetPhone) {
+      cleanPayload.waTargetPhone = currentMasterState.waTargetPhone;
+    }
+    return cleanPayload;
   }
-  cleanPayload.staffPasswords = mergedPasswords;
 
   if (!explicitClearArchive && Array.isArray(currentMasterState?.deletedArchive)) {
     const incomingArr = Array.isArray(cleanPayload.deletedArchive) ? cleanPayload.deletedArchive : [];
@@ -276,10 +318,11 @@ function scheduleAtomicDiskFlush(serializedDb: string) {
 }
 
 export function saveMasterState(
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  options: MergeStateOptions = {}
 ): StoredDatabase & { unchanged?: boolean } {
   const current = readStoredDatabase();
-  const cleanPayload = mergeProtectedStateFields(current.master_state, payload);
+  const cleanPayload = mergeProtectedStateFields(current.master_state, payload, options);
 
   const nextHash = computeStateHash(cleanPayload);
   if (current.master_state && current.versionHash === nextHash) {

@@ -1,3 +1,4 @@
+import { getSessionAuthHeaders } from "./authHeaders";
 import {
   normalizeExpiryDate,
   type DecodedReagentPayload,
@@ -342,7 +343,7 @@ export async function requestReagentVisionAnalysis(params: {
   try {
     const res = await fetch("/api/worker", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
       signal: params.signal,
       body: JSON.stringify({
         action: "ai_analyze",

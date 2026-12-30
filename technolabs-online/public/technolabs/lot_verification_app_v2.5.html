@@ -32,6 +32,14 @@
           applyLotTheme(msg.theme);
         }
       });
+      function tlEsc(value) {
+        return String(value == null ? "" : value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
       window.addEventListener("storage", function (event) {
         if (event.key === "technolabs_theme_v1" && (event.newValue === "dark" || event.newValue === "light")) {
           applyLotTheme(event.newValue);
@@ -3957,7 +3965,7 @@
       if (sel && filtered.length > 0) {
         const targetId = selectedId || sel.value || filtered[0].id;
         sel.innerHTML = filtered.map(t =>
-          `<option value="${t.id}" ${t.id === targetId ? 'selected' : ''}>${t.isCustom ? '⭐ ' : ''}${t.name} — [TEa: ${t.text}] (Ref: ${t.refRange})</option>`
+          `<option value="${tlEsc(t.id)}" ${t.id === targetId ? 'selected' : ''}>${t.isCustom ? '⭐ ' : ''}${tlEsc(t.name)} — [TEa: ${tlEsc(t.text)}] (Ref: ${tlEsc(t.refRange)})</option>`
         ).join("");
       }
       document.getElementById("testsCountBadge").textContent = allTests.length;
@@ -4395,12 +4403,12 @@
             <tbody>
               ${logs.map((l, i) => `
                 <tr>
-                  <td>${i + 1}</td><td>${l.date}</td><td style="font-weight:800;">${l.test}</td>
-                  <td>${l.refRange || '—'}</td><td>${l.lotOld}</td><td>${l.lotNew}</td>
+                  <td>${i + 1}</td><td>${tlEsc(l.date)}</td><td style="font-weight:800;">${tlEsc(l.test)}</td>
+                  <td>${tlEsc(l.refRange || '—')}</td><td>${tlEsc(l.lotOld)}</td><td>${tlEsc(l.lotNew)}</td>
                   <td style="font-weight:700;">${typeof l.samplesCount === 'number' ? l.samplesCount : '—'}</td>
-                  <td style="font-weight:700;">${l.avgDiff}</td>
-                  <td><span class="${l.status.includes('ACCEPTABLE') && !l.status.includes('UN') ? 'tl-badge-pass' : 'tl-badge-fail'}">${l.status}</span></td>
-                  <td>${l.tech}</td>
+                  <td style="font-weight:700;">${tlEsc(l.avgDiff)}</td>
+                  <td><span class="${String(l.status || '').includes('ACCEPTABLE') && !String(l.status || '').includes('UN') ? 'tl-badge-pass' : 'tl-badge-fail'}">${tlEsc(l.status)}</span></td>
+                  <td>${tlEsc(l.tech)}</td>
                 </tr>
               `).join("")}
             </tbody>
@@ -4477,14 +4485,14 @@
       tbody.innerHTML = filtered.map((item, idx) => `
         <tr>
           <td style="font-weight:700;">${idx + 1}</td>
-          <td>${item.cat}</td>
-          <td style="font-weight:800; color:#0f172a;">${item.isCustom ? '⭐ ' : ''}${item.name}</td>
-          <td>${item.unit}</td>
-          <td style="font-weight:700; color:#166534; background:#f0fdf4;">${item.refRange || '—'}</td>
-          <td style="font-weight:800; color:#0284c7;">${item.text}</td>
-          <td style="font-weight:600; color:#475569;">${item.half}</td>
+          <td>${tlEsc(item.cat)}</td>
+          <td style="font-weight:800; color:#0f172a;">${item.isCustom ? '⭐ ' : ''}${tlEsc(item.name)}</td>
+          <td>${tlEsc(item.unit)}</td>
+          <td style="font-weight:700; color:#166534; background:#f0fdf4;">${tlEsc(item.refRange || '—')}</td>
+          <td style="font-weight:800; color:#0284c7;">${tlEsc(item.text)}</td>
+          <td style="font-weight:600; color:#475569;">${tlEsc(item.half)}</td>
           <td class="no-print">
-            <button onclick="applyTestFromPolicy('${item.id}')" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow transition">
+            <button onclick="applyTestFromPolicy('${tlEsc(item.id)}')" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow transition">
               تطبيق في النموذج
             </button>
           </td>

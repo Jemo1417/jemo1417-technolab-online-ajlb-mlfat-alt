@@ -1,27 +1,17 @@
 // Cloudflare Pages Function at /api/worker/tables
-// Exposes relational D1/KV table counts for DevOps & Quality verification
+// Exposes relational D1/KV table counts (Authenticated)
 
-interface Env {
-  TECHNOLAB_KV?: {
-    get(key: string): Promise<string | null>;
-  };
-  DB?: {
-    prepare(query: string): {
-      first<T = Record<string, unknown>>(): Promise<T | null>;
-    };
-  };
-}
+import { buildCorsHeaders, jsonResponse, verifySessionEdge, type EdgeEnv } from "../_governance";
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "GET, OPTIONS") });
 
-export const onRequestOptions = async () => new Response(null, { headers: CORS_HEADERS });
-
-export const onRequestGet = async (context: { env: Env }) => {
-  const { env } = context;
+export const onRequestGet = async (context: { request: Request; env: EdgeEnv }) => {
+  const { request, env } = context;
+  const session = await verifySessionEdge(env, request);
+  if (!session.valid) {
+    return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+  }
   const counts: Record<string, number> = {
     staff: 0,
     inventory: 0,
@@ -54,7 +44,5 @@ export const onRequestGet = async (context: { env: Env }) => {
     }
   }
 
-  return new Response(JSON.stringify({ updatedAt, counts }), {
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
+  return jsonResponse({ updatedAt, counts }, 200, request);
 };

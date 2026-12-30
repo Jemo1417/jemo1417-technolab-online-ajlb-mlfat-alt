@@ -46,7 +46,10 @@ type PendingConfirmAction =
   | { type: "export_app_antigravity" };
 
 function escapeCsvCellClient(value: unknown): string {
-  const s = String(value == null ? "" : value).replace(/\r?\n/g, " ");
+  let s = String(value == null ? "" : value).replace(/\r?\n/g, " ");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
@@ -119,7 +122,7 @@ export const GoogleDriveVault: React.FC<GoogleDriveVaultProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const [shareMode, setShareMode] = useState<AntigravityShareMode>("anyone");
+  const [shareMode, setShareMode] = useState<AntigravityShareMode>("user");
   const [shareEmail, setShareEmail] = useState("");
   const [shareResult, setShareResult] = useState<AntigravityExportResult | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);

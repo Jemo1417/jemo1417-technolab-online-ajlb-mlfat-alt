@@ -439,6 +439,14 @@
   </footer>
 
   <script>
+    function tlEsc(value) {
+      return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
     const CLOUD_API = "/api/worker";
     const AUTH_SESSION_KEY = "technolab_auth_session_v1";
     let state = {
@@ -819,27 +827,27 @@
           const pass = evalRes.isAchieved;
           const dirSymbol = k.dir === "min" ? "≤" : "≥";
           return `
-            <tr class="hover:bg-slate-50 transition" data-kpi-row="${k.code}">
+            <tr class="hover:bg-slate-50 transition" data-kpi-row="${tlEsc(k.code)}">
               <td class="py-2.5 px-2.5 text-center font-black text-slate-500 tabular-nums">${idx + 1}</td>
               <td class="py-2.5 px-3">
-                <div class="font-black text-slate-800">${k.name}</div>
-                <span class="text-[10px] px-2 py-0.2 rounded bg-slate-100 text-slate-600 font-mono">${k.code}</span>
+                <div class="font-black text-slate-800">${tlEsc(k.name)}</div>
+                <span class="text-[10px] px-2 py-0.2 rounded bg-slate-100 text-slate-600 font-mono">${tlEsc(k.code)}</span>
               </td>
-              <td class="py-2.5 px-2.5 text-[11px] text-slate-600">${k.phase}</td>
+              <td class="py-2.5 px-2.5 text-[11px] text-slate-600">${tlEsc(k.phase)}</td>
               <td class="py-2.5 px-2.5 text-center">
-                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-black">${k.standard}</span>
+                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-black">${tlEsc(k.standard)}</span>
               </td>
-              <td class="py-2.5 px-2.5 text-center font-black text-indigo-700 tabular-nums" dir="ltr">${dirSymbol} ${k.target}${k.unit}</td>
-              ${isJamalAdmin ? `<td class="py-2.5 px-2.5 text-center text-slate-500 tabular-nums" dir="ltr">${k.prev ?? '-'}${k.unit}</td>` : ""}
-              <td id="kpiActualCell-${k.id}" data-kpi-code="${k.code}" data-threshold-status="${evalRes.status}" class="py-2.5 px-2.5 text-center transition-colors ${visual.cellClass}">
+              <td class="py-2.5 px-2.5 text-center font-black text-indigo-700 tabular-nums" dir="ltr">${dirSymbol} ${tlEsc(k.target)}${tlEsc(k.unit)}</td>
+              ${isJamalAdmin ? `<td class="py-2.5 px-2.5 text-center text-slate-500 tabular-nums" dir="ltr">${tlEsc(k.prev ?? '-')}${tlEsc(k.unit)}</td>` : ""}
+              <td id="kpiActualCell-${tlEsc(k.id)}" data-kpi-code="${tlEsc(k.code)}" data-threshold-status="${tlEsc(evalRes.status)}" class="py-2.5 px-2.5 text-center transition-colors ${visual.cellClass}">
                 <div class="inline-flex items-center gap-1.5">
-                  <input id="kpiInput-${k.id}" type="number" step="any" value="${k.actual}" ${!isAuthed ? "disabled" : ""} oninput="previewKpiThresholdCell('${k.id}', this.value)" onchange="updateKpiActualValue('${k.id}', this.value)"
-                    aria-label="القراءة الفعلية لمؤشر ${k.code}"
+                  <input id="kpiInput-${tlEsc(k.id)}" type="number" step="any" value="${tlEsc(k.actual)}" ${!isAuthed ? "disabled" : ""} oninput="previewKpiThresholdCell('${tlEsc(k.id)}', this.value)" onchange="updateKpiActualValue('${tlEsc(k.id)}', this.value)"
+                    aria-label="القراءة الفعلية لمؤشر ${tlEsc(k.code)}"
                     class="w-20 rounded-lg border-2 ${visual.inputClass} px-2 py-1 text-center font-black tabular-nums disabled:opacity-80" dir="ltr" />
-                  <button type="button" ${!isAuthed ? "disabled" : ""} onclick="updateKpiActualValue('${k.id}', document.getElementById('kpiInput-${k.id}').value)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[10px] font-black">حفظ ✓</button>
+                  <button type="button" ${!isAuthed ? "disabled" : ""} onclick="updateKpiActualValue('${tlEsc(k.id)}', document.getElementById('kpiInput-${tlEsc(k.id)}').value)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[10px] font-black">حفظ ✓</button>
                 </div>
-                <div id="kpiThresholdIndicator-${k.id}" class="mt-1 text-[10px] leading-tight tabular-nums ${visual.indicatorClass}">
-                  ${visual.indicatorText}
+                <div id="kpiThresholdIndicator-${tlEsc(k.id)}" class="mt-1 text-[10px] leading-tight tabular-nums ${visual.indicatorClass}">
+                  ${tlEsc(visual.indicatorText)}
                 </div>
               </td>
               ${isJamalAdmin ? `
@@ -1020,12 +1028,12 @@
         return `
           <div class="p-3 rounded-2xl border ${isLate ? 'bg-rose-50 border-rose-300' : 'bg-slate-50 border-slate-200'} space-y-1.5">
             <div class="flex justify-between items-center">
-              <span class="font-black text-slate-800">🚨 ${t.sampleId} — ${t.patient}</span>
-              <span class="px-2 py-0.5 rounded bg-white border font-black text-[10px]">${t.elapsedMin} / ${t.targetMin} دقيقة</span>
+              <span class="font-black text-slate-800">🚨 ${tlEsc(t.sampleId)} — ${tlEsc(t.patient)}</span>
+              <span class="px-2 py-0.5 rounded bg-white border font-black text-[10px]">${tlEsc(t.elapsedMin)} / ${tlEsc(t.targetMin)} دقيقة</span>
             </div>
             <div class="flex justify-between items-center text-[11px] text-slate-600">
-              <span>الفحص المطلوب: <b>${t.test}</b></span>
-              <button onclick="completeStatSample('${t.id}')" class="text-emerald-600 hover:underline font-black">✓ تم إصدار النتيجة</button>
+              <span>الفحص المطلوب: <b>${tlEsc(t.test)}</b></span>
+              <button onclick="completeStatSample('${tlEsc(t.id)}')" class="text-emerald-600 hover:underline font-black">✓ تم إصدار النتيجة</button>
             </div>
             <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
               <div style="width:${pct}%" class="h-full ${pct > 80 ? 'bg-rose-500' : 'bg-emerald-500'}"></div>
@@ -1080,12 +1088,12 @@
       box.innerHTML = logs.map(c => `
         <div class="p-3.5 rounded-2xl bg-amber-50/50 border border-amber-200 space-y-1">
           <div class="flex justify-between items-center">
-            <span class="font-black text-amber-900">📌 ${c.type} (${c.date})</span>
-            <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">${c.status}</span>
+            <span class="font-black text-amber-900">📌 ${tlEsc(c.type)} (${tlEsc(c.date)})</span>
+            <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">${tlEsc(c.status)}</span>
           </div>
-          <p class="text-slate-800 font-bold">الحدث: ${c.desc}</p>
-          <p class="text-slate-600 text-[11px]"><b>السبب الجذري (RCA):</b> ${c.rca}</p>
-          <p class="text-emerald-800 text-[11px]"><b>الإجراء التصحيحي (CAPA):</b> ${c.capa}</p>
+          <p class="text-slate-800 font-bold">الحدث: ${tlEsc(c.desc)}</p>
+          <p class="text-slate-600 text-[11px]"><b>السبب الجذري (RCA):</b> ${tlEsc(c.rca)}</p>
+          <p class="text-emerald-800 text-[11px]"><b>الإجراء التصحيحي (CAPA):</b> ${tlEsc(c.capa)}</p>
         </div>
       `).join("");
     }
@@ -1131,9 +1139,9 @@
               const r = resolveGuaranteedRole(s.name, s.emp_id, s.role);
               return `
                 <tr>
-                  <td class="py-2 px-2 text-slate-800">${s.name}</td>
-                  <td class="py-2 px-2 text-sky-600 font-black">${s.emp_id}</td>
-                  <td class="py-2 px-2">${s.section} (${r.toUpperCase()})</td>
+                  <td class="py-2 px-2 text-slate-800">${tlEsc(s.name)}</td>
+                  <td class="py-2 px-2 text-sky-600 font-black">${tlEsc(s.emp_id)}</td>
+                  <td class="py-2 px-2">${tlEsc(s.section)} (${tlEsc(r.toUpperCase())})</td>
                   <td class="py-2 px-2 text-center text-emerald-700">6 / 6 مستوفى ✓</td>
                   <td class="py-2 px-2 text-center"><span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">Competent (100%)</span></td>
                 </tr>

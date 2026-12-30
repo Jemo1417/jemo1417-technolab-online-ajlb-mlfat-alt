@@ -1,18 +1,22 @@
 // Cloudflare Pages Function catch-all at /api/whatsapp/*
-// Supports /status, /logs, /target-phone, /send, and /retry/:id on technolabs.online
+// Authenticated & role-gated: logs/target-phone/retry require Admin; status/send require Session.
 
-interface Env {
-  TECHNOLAB_KV?: {
-    get(key: string): Promise<string | null>;
-    put(key: string, value: string): Promise<void>;
-  };
+import {
+  buildCorsHeaders,
+  jsonResponse,
+  verifyAdminTokenEdge,
+  verifySessionEdge,
+  type EdgeEnv,
+} from "../_governance";
+
+type Env = EdgeEnv & {
   WHATSAPP_PROVIDER?: string;
   WHATSAPP_TARGET_PHONE?: string;
   CALLMEBOT_APIKEY?: string;
   WHATSAPP_API_URL?: string;
   WHATSAPP_API_TOKEN?: string;
   WHATSAPP_PHONE_NUMBER_ID?: string;
-}
+};
 
 interface WhatsAppLogEntry {
   id: string;
@@ -26,12 +30,6 @@ interface WhatsAppLogEntry {
   waMeUrl: string;
   apiResponse?: string;
 }
-
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
 
 const LOGS_KV_KEY = "technolab_whatsapp_logs_v1";
 const PHONE_KV_KEY = "technolab_whatsapp_target_phone_v1";
@@ -185,44 +183,55 @@ async function dispatchSingle(
   };
 }
 
-export const onRequestOptions = async () => new Response(null, { headers: CORS_HEADERS });
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "GET, POST, OPTIONS") });
 
 export const onRequest = async (context: { request: Request; env: Env; params?: { route?: string[] } }) => {
   const { request, env, params } = context;
   if (request.method === "OPTIONS") {
-    return new Response(null, { headers: CORS_HEADERS });
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request, "GET, POST, OPTIONS") });
   }
 
   const routeParts = Array.isArray(params?.route) ? params.route : [];
   const head = routeParts[0] || "";
-  const savedPhone = (env.TECHNOLAB_KV ? await env.TECHNOLAB_KV.get(PHONE_KV_KEY) : null) || env.WHATSAPP_TARGET_PHONE || "966505610803";
+  const savedPhone =
+    (env.TECHNOLAB_KV ? await env.TECHNOLAB_KV.get(PHONE_KV_KEY) : null) ||
+    env.WHATSAPP_TARGET_PHONE ||
+    "966505610803";
 
   if (request.method === "GET" && head === "status") {
-    return new Response(JSON.stringify({ gateway: resolveGateway(env, savedPhone) }), {
-      headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
-    });
+    const sess = await verifySessionEdge(env, request);
+    if (!sess.valid) return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
+    return jsonResponse({ gateway: resolveGateway(env, savedPhone) }, 200, request);
   }
 
   if (request.method === "GET" && head === "logs") {
+    if (!(await verifyAdminTokenEdge(env, request))) {
+      return jsonResponse({ error: "صلاحية مرفوضة: مخصص للأدمن فقط." }, 403, request);
+    }
     const logs = await readLogs(env);
-    return new Response(JSON.stringify({ logs, gateway: resolveGateway(env, savedPhone) }), {
-      headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
-    });
+    return jsonResponse({ logs, gateway: resolveGateway(env, savedPhone) }, 200, request);
   }
 
   if (request.method === "POST" && head === "target-phone") {
+    if (!(await verifyAdminTokenEdge(env, request))) {
+      return jsonResponse({ error: "صلاحية مرفوضة: مخصص للأدمن فقط." }, 403, request);
+    }
     const body = (await request.json().catch(() => ({}))) as { phone?: string };
     const normalized = normalizePhone(body.phone || savedPhone);
     if (env.TECHNOLAB_KV) {
       await env.TECHNOLAB_KV.put(PHONE_KV_KEY, normalized);
     }
-    return new Response(
-      JSON.stringify({ success: true, targetPhone: normalized, gateway: resolveGateway(env, normalized) }),
-      { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+    return jsonResponse(
+      { success: true, targetPhone: normalized, gateway: resolveGateway(env, normalized) },
+      200,
+      request
     );
   }
 
   if (request.method === "POST" && head === "send") {
+    const sess = await verifySessionEdge(env, request);
+    if (!sess.valid) return jsonResponse({ error: "يجب تسجيل الدخول أولاً." }, 401, request);
     const body = (await request.json().catch(() => ({}))) as {
       category?: string;
       title?: string;
@@ -232,7 +241,7 @@ export const onRequest = async (context: { request: Request; env: Env; params?: 
     };
     const phoneList =
       Array.isArray(body.recipients) && body.recipients.length > 0
-        ? Array.from(new Set(body.recipients.map((p) => String(p || "").trim()).filter(Boolean)))
+        ? Array.from(new Set(body.recipients.slice(0, 10).map((p) => String(p || "").trim()).filter(Boolean)))
         : [body.phone || savedPhone];
 
     const created: WhatsAppLogEntry[] = [];
@@ -251,27 +260,28 @@ export const onRequest = async (context: { request: Request; env: Env; params?: 
     const existing = await readLogs(env);
     await writeLogs(env, [...created, ...existing]);
 
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         success: created.some((l) => l.status !== "FAILED"),
         delivered: created.some((l) => l.status === "SENT"),
         gateway: resolveGateway(env, phoneList[0] || savedPhone),
         log: created[0],
         logs: created,
-      }),
-      { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+      },
+      200,
+      request
     );
   }
 
   if (request.method === "POST" && head === "retry" && routeParts[1]) {
+    if (!(await verifyAdminTokenEdge(env, request))) {
+      return jsonResponse({ error: "صلاحية مرفوضة: مخصص للأدمن فقط." }, 403, request);
+    }
     const targetId = routeParts[1];
     const existing = await readLogs(env);
     const matched = existing.find((entry) => entry.id === targetId);
     if (!matched) {
-      return new Response(JSON.stringify({ success: false, error: "Log entry not found" }), {
-        status: 404,
-        headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-      });
+      return jsonResponse({ success: false, error: "Log entry not found" }, 404, request);
     }
     const retried = await dispatchSingle(
       env,
@@ -283,19 +293,17 @@ export const onRequest = async (context: { request: Request; env: Env; params?: 
     const updated = [retried, ...existing.filter((e) => e.id !== targetId)];
     await writeLogs(env, updated);
 
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         success: retried.status !== "FAILED",
         delivered: retried.status === "SENT",
         gateway: resolveGateway(env, retried.recipientPhone),
         log: retried,
-      }),
-      { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+      },
+      200,
+      request
     );
   }
 
-  return new Response(JSON.stringify({ error: "WhatsApp route not found" }), {
-    status: 404,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-  });
+  return jsonResponse({ error: "WhatsApp route not found" }, 404, request);
 };

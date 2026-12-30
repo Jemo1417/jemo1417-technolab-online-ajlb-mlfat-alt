@@ -128,7 +128,7 @@ export async function createLabSpreadsheet(
     const range = encodeURIComponent(`'${escapedSheet}'!A1`);
     await wsFetch(
       "Google Sheets",
-      `https://sheets.googleapis.com/v4/spreadsheets/${safeId}/values/${range}?valueInputOption=USER_ENTERED`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${safeId}/values/${range}?valueInputOption=RAW`,
       {
         method: "PUT",
         body: JSON.stringify({ values: rows }),
@@ -200,7 +200,7 @@ export async function exportInventoryAuditSpreadsheet(
     {
       method: "POST",
       body: JSON.stringify({
-        valueInputOption: "USER_ENTERED",
+        valueInputOption: "RAW",
         data: dataRanges,
       }),
     }

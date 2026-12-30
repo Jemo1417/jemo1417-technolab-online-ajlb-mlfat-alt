@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { getSessionAuthHeaders } from "./lib/authHeaders";
 import { CheckCircle2, Loader2, Lock, MessageSquare, ShieldAlert } from "lucide-react";
 import { GeminiChatDrawer, type ChatRole } from "./components/GeminiChatDrawer";
 import { PWAInstallButton } from "./components/PWAInstallButton";
@@ -302,7 +303,10 @@ function AppShell() {
         const qs = new URLSearchParams();
         if (targetEmp) qs.set("emp_id", targetEmp);
         if (targetRole) qs.set("role", targetRole);
-        const res = await fetch(`/api/governance/effective?${qs.toString()}`, { cache: "no-store" });
+        const res = await fetch(`/api/governance/effective?${qs.toString()}`, {
+          cache: "no-store",
+          headers: getSessionAuthHeaders(),
+        });
         if (!res.ok) return;
         const data = await res.json();
         if (data?.effective) {
@@ -353,7 +357,7 @@ function AppShell() {
 
   const checkGithubAuth = async () => {
     try {
-      const res = await fetch("/api/github/status");
+      const res = await fetch("/api/github/status", { headers: getSessionAuthHeaders() });
       if (res.ok) {
         const data = await res.json();
         setIsGithubAuthenticated(Boolean(data.connected));
@@ -416,7 +420,7 @@ function AppShell() {
     const sendBeat = () => {
       void fetch("/api/sessions/heartbeat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           emp_id: authUser.emp_id,
           name: authUser.name,
@@ -433,7 +437,7 @@ function AppShell() {
   useEffect(() => {
     checkGithubAuth();
     const onMessage = async (event: MessageEvent) => {
-      if (event.origin && event.origin !== window.location.origin) return;
+      if (event.origin !== window.location.origin) return;
       if (event.data?.type === "TECHNOLAB_THEME_SYNC") {
         const incoming = normalizeThemeMode(event.data.theme);
         if (incoming && incoming !== themeRef.current) {
@@ -464,6 +468,13 @@ function AppShell() {
 
         if (nextJamal) {
           const incomingToken = typeof event.data.adminToken === "string" ? event.data.adminToken : "";
+          const incomingSessionToken =
+            typeof event.data.sessionToken === "string" ? event.data.sessionToken : "";
+          if (incomingSessionToken) {
+            try {
+              window.sessionStorage.setItem("technolab_session_token_v1", incomingSessionToken);
+            } catch {}
+          }
           if (incomingToken) {
             setAdminToken(incomingToken);
             try {
@@ -473,6 +484,17 @@ function AppShell() {
             setAdminToken(readStoredAdminToken());
           }
         } else {
+          const incomingSessionToken =
+            typeof event.data.sessionToken === "string" ? event.data.sessionToken : "";
+          if (authed && incomingSessionToken) {
+            try {
+              window.sessionStorage.setItem("technolab_session_token_v1", incomingSessionToken);
+            } catch {}
+          } else if (!authed) {
+            try {
+              window.sessionStorage.removeItem("technolab_session_token_v1");
+            } catch {}
+          }
           setAdminToken("");
           try {
             window.sessionStorage.removeItem("technolab_admin_token_v1");
@@ -655,7 +677,7 @@ function AppShell() {
     try {
       const res = await fetch("/api/broadcast/ack", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ emp_id: authUser.emp_id, name: authUser.name || authUser.emp_id }),
       });
       if (res.ok) {

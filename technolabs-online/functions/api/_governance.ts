@@ -6,6 +6,7 @@ export interface EdgeEnv {
   TECHNOLAB_KV?: {
     get(key: string): Promise<string | null>;
     put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>;
+    delete?(key: string): Promise<void>;
   };
   DB?: {
     prepare(query: string): {
@@ -18,16 +19,79 @@ export interface EdgeEnv {
   };
   GEMINI_API_KEY?: string;
   ADMIN_SESSION_SECRET?: string;
+  ADMIN_INITIAL_PASSWORD?: string;
+  ALLOW_EMP_ID_INITIAL_PASSWORD?: string;
+  ENVIRONMENT?: string;
+}
+
+const ALLOWED_CORS_ORIGINS = new Set<string>([
+  "https://technolabs.online",
+  "https://www.technolabs.online",
+  "https://technolabs-online.pages.dev",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "http://localhost:8788",
+  "http://127.0.0.1:8788",
+]);
+
+export function resolveAllowedCorsOrigin(request?: Request): string {
+  const origin = request?.headers.get("origin")?.trim() || "";
+  if (!origin) return "";
+  if (ALLOWED_CORS_ORIGINS.has(origin)) return origin;
+  try {
+    const parsed = new URL(origin);
+    if (
+      parsed.protocol === "https:" &&
+      (parsed.hostname.endsWith(".technolabs.online") ||
+        parsed.hostname.endsWith(".technolabs-online.pages.dev"))
+    ) {
+      return origin;
+    }
+  } catch {}
+  return "";
+}
+
+export function buildCorsHeaders(
+  request?: Request,
+  methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+): Record<string, string> {
+  const allowedOrigin = resolveAllowedCorsOrigin(request);
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": methods,
+    "Access-Control-Allow-Headers":
+      "Content-Type, Authorization, X-Admin-Token, X-Session-Token, If-None-Match",
+    "Access-Control-Expose-Headers": "ETag, X-State-Hash",
+    Vary: "Origin",
+  };
+  if (allowedOrigin) {
+    headers["Access-Control-Allow-Origin"] = allowedOrigin;
+    headers["Access-Control-Allow-Credentials"] = "true";
+  }
+  return headers;
 }
 
 export const EDGE_CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Token",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, X-Admin-Token, X-Session-Token, If-None-Match",
+  "Access-Control-Expose-Headers": "ETag, X-State-Hash",
+  Vary: "Origin",
 };
 
 export const DEFAULT_ADMIN_EMP_ID = "32726";
-export const DEFAULT_ADMIN_PASSWORD = "admin0000";
+
+export const ADMIN_ONLY_STATE_KEYS = new Set<string>([
+  "staffPasswords",
+  "_explicitPasswordResetEmpId",
+  "_explicitClearArchive",
+  "accessGovernance",
+  "adminControls",
+  "deletedArchive",
+  "adminPhone",
+  "labPhone",
+  "waTargetPhone",
+  "waLabPhone",
+]);
 
 export const TOP_WORKSPACE_KEYS = ["technolabs", "inventory", "lot", "kpi"] as const;
 export const LAB_SCREEN_KEYS = [
@@ -69,15 +133,24 @@ export const FEATURE_FLAG_KEYS = [
 
 export const NON_ADMIN_ROLES = ["director", "supervisor", "head_section", "staff"] as const;
 
-export function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      ...EDGE_CORS_HEADERS,
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    },
+export function jsonResponse(
+  body: unknown,
+  status = 200,
+  request?: Request,
+  extraHeaders?: Record<string, string>
+): Response {
+  const headers = new Headers({
+    ...buildCorsHeaders(request),
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
   });
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      headers.set(k, v);
+    }
+  }
+  return new Response(JSON.stringify(body), { status, headers });
 }
 
 export function sanitizeHandoverPhotosEdge(rawPhotos: unknown): Array<{
@@ -346,7 +419,12 @@ export async function writeMasterStateEdge(env: EdgeEnv, nextState: Record<strin
 }
 
 let cachedEphemeralEdgeSecret = "";
-function getEphemeralEdgeSecret(): string {
+function resolveEdgeSecret(env: EdgeEnv): string | null {
+  const configured = env.ADMIN_SESSION_SECRET?.trim() || "";
+  if (configured.length >= 16) return configured;
+  if (env.ENVIRONMENT === "production") {
+    return null;
+  }
   if (!cachedEphemeralEdgeSecret) {
     const bytes = new Uint8Array(32);
     crypto.getRandomValues(bytes);
@@ -357,16 +435,147 @@ function getEphemeralEdgeSecret(): string {
   return cachedEphemeralEdgeSecret;
 }
 
-export function timingSafeEqualStr(a: string, b: string): boolean {
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export async function timingSafeEqualStr(a: string, b: string): Promise<boolean> {
   const enc = new TextEncoder();
-  const bufA = enc.encode(a);
-  const bufB = enc.encode(b);
-  if (bufA.length !== bufB.length) return false;
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(String(a))),
+    crypto.subtle.digest("SHA-256", enc.encode(String(b))),
+  ]);
+  const bufA = new Uint8Array(hashA);
+  const bufB = new Uint8Array(hashB);
   let diff = 0;
   for (let i = 0; i < bufA.length; i += 1) {
     diff |= bufA[i] ^ bufB[i];
   }
   return diff === 0;
+}
+
+export function isPasswordHashEdge(value: unknown): boolean {
+  return typeof value === "string" && /^pbkdf2\$\d+\$[0-9a-f]{16,}\$[0-9a-f]{32,}$/i.test(value.trim());
+}
+
+export async function hashPasswordEdge(plain: string): Promise<string> {
+  const enc = new TextEncoder();
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = bytesToHex(saltBytes);
+  const iterations = 100_000;
+  const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(String(plain)), "PBKDF2", false, [
+    "deriveBits",
+  ]);
+  // Node crypto.pbkdf2Sync uses the salt string as UTF-8 bytes, so match it exactly here.
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(saltHex), iterations },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2$${iterations}$${saltHex}$${bytesToHex(new Uint8Array(bits))}`;
+}
+
+export async function verifyPasswordEdge(
+  candidate: string,
+  stored: string
+): Promise<{ valid: boolean; needsRehash: boolean }> {
+  const cleanCand = String(candidate || "").trim();
+  const cleanStored = String(stored || "").trim();
+  if (!cleanCand || !cleanStored) return { valid: false, needsRehash: false };
+
+  if (cleanStored.startsWith("pbkdf2$")) {
+    const parts = cleanStored.split("$");
+    if (parts.length !== 4) return { valid: false, needsRehash: false };
+    const iterations = Number(parts[1]);
+    const saltHex = parts[2];
+    const expectedHex = parts[3];
+    if (
+      !Number.isInteger(iterations) ||
+      iterations < 10_000 ||
+      iterations > 1_000_000 ||
+      !/^[0-9a-f]+$/i.test(saltHex) ||
+      !/^[0-9a-f]+$/i.test(expectedHex)
+    ) {
+      return { valid: false, needsRehash: false };
+    }
+    try {
+      const enc = new TextEncoder();
+      const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(cleanCand), "PBKDF2", false, [
+        "deriveBits",
+      ]);
+      const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(saltHex), iterations },
+        keyMaterial,
+        hexToBytes(expectedHex).length * 8
+      );
+      const actualHex = bytesToHex(new Uint8Array(bits));
+      const valid = await timingSafeEqualStr(actualHex, expectedHex.toLowerCase());
+      return { valid, needsRehash: valid && iterations < 100_000 };
+    } catch {
+      return { valid: false, needsRehash: false };
+    }
+  }
+
+  const valid = await timingSafeEqualStr(cleanCand, cleanStored);
+  return { valid, needsRehash: valid };
+}
+
+export function parseEdgeCookies(cookieHeader: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) {
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+export function buildSessionCookieList(
+  request: Request,
+  tokens: { sessionToken?: string; adminToken?: string; clear?: boolean }
+): string[] {
+  const isHttps = request.url.startsWith("https://");
+  const base = `; HttpOnly; SameSite=Lax; Path=/${isHttps ? "; Secure" : ""}`;
+  if (tokens.clear) {
+    return [`tl_session=; Max-Age=0${base}`, `tl_admin_token=; Max-Age=0${base}`];
+  }
+  const cookies: string[] = [];
+  if (tokens.sessionToken) {
+    cookies.push(`tl_session=${encodeURIComponent(tokens.sessionToken)}; Max-Age=43200${base}`);
+  }
+  if (tokens.adminToken) {
+    cookies.push(`tl_admin_token=${encodeURIComponent(tokens.adminToken)}; Max-Age=43200${base}`);
+  }
+  return cookies;
+}
+
+export function attachSetCookies(response: Response, cookies: string[]): Response {
+  if (!cookies.length) return response;
+  const headers = new Headers(response.headers);
+  for (const c of cookies) {
+    headers.append("Set-Cookie", c);
+  }
+  return new Response(response.body, { status: response.status, headers });
 }
 
 async function hmacSignHex(secret: string, data: string): Promise<string> {
@@ -379,33 +588,170 @@ async function hmacSignHex(secret: string, data: string): Promise<string> {
     ["sign"]
   );
   const sig = await crypto.subtle.sign("HMAC", key, enc.encode(data));
-  return Array.from(new Uint8Array(sig))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return bytesToHex(new Uint8Array(sig));
 }
 
 export async function signAdminTokenEdge(env: EdgeEnv, empId = DEFAULT_ADMIN_EMP_ID): Promise<string> {
-  const secret = env.ADMIN_SESSION_SECRET?.trim() || getEphemeralEdgeSecret();
-  const exp = Date.now() + 24 * 60 * 60 * 1000;
+  const secret = resolveEdgeSecret(env);
+  if (!secret) {
+    throw new Error("ADMIN_SESSION_SECRET must be configured in production.");
+  }
+  const exp = Date.now() + 12 * 60 * 60 * 1000;
   const payload = `${empId}.${exp}`;
   const sig = await hmacSignHex(secret, payload);
   return `${payload}.${sig}`;
 }
 
+export async function signUserSessionEdge(env: EdgeEnv, empId: string, role: string): Promise<string> {
+  const secret = resolveEdgeSecret(env);
+  if (!secret) {
+    throw new Error("ADMIN_SESSION_SECRET must be configured in production.");
+  }
+  const cleanEmp = String(empId || "").trim();
+  const cleanRole = String(role || "staff").trim().toLowerCase().replace(/[^a-z_]/g, "") || "staff";
+  const exp = Date.now() + 12 * 60 * 60 * 1000;
+  const payload = `${cleanEmp}.${cleanRole}.${exp}`;
+  const sig = await hmacSignHex(secret, payload);
+  return `${payload}.${sig}`;
+}
+
+export interface VerifiedEdgeSession {
+  valid: boolean;
+  empId?: string;
+  role?: string;
+  isAdmin?: boolean;
+}
+
+export async function verifySessionEdge(env: EdgeEnv, request: Request): Promise<VerifiedEdgeSession> {
+  const secret = resolveEdgeSecret(env);
+  if (!secret) return { valid: false };
+  const cookies = parseEdgeCookies(request.headers.get("cookie"));
+  const candidates = [
+    request.headers.get("x-admin-token") || "",
+    request.headers.get("x-session-token") || "",
+    (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim(),
+    cookies.tl_admin_token || "",
+    cookies.tl_session || "",
+  ]
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const token of candidates) {
+    const parts = token.split(".");
+    if (parts.length === 4) {
+      const [empId, role, expStr, sig] = parts;
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(empId) || !/^[a-z_]{1,24}$/.test(role)) continue;
+      const exp = Number(expStr);
+      if (!Number.isFinite(exp) || exp < Date.now()) continue;
+      const expected = await hmacSignHex(secret, `${empId}.${role}.${expStr}`);
+      if (await timingSafeEqualStr(sig, expected)) {
+        return {
+          valid: true,
+          empId,
+          role,
+          isAdmin: empId === DEFAULT_ADMIN_EMP_ID && role === "admin",
+        };
+      }
+    } else if (parts.length === 3) {
+      const [empId, expStr, sig] = parts;
+      if (empId !== DEFAULT_ADMIN_EMP_ID) continue;
+      const exp = Number(expStr);
+      if (!Number.isFinite(exp) || exp < Date.now()) continue;
+      const expected = await hmacSignHex(secret, `${empId}.${expStr}`);
+      if (await timingSafeEqualStr(sig, expected)) {
+        return { valid: true, empId, role: "admin", isAdmin: true };
+      }
+    }
+  }
+  return { valid: false };
+}
+
 export async function verifyAdminTokenEdge(env: EdgeEnv, request: Request): Promise<boolean> {
-  const token =
-    request.headers.get("x-admin-token") ||
-    (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
-  if (!token) return false;
-  const parts = token.split(".");
-  if (parts.length !== 3) return false;
-  const [empId, expStr, sig] = parts;
-  if (empId !== DEFAULT_ADMIN_EMP_ID) return false;
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp < Date.now()) return false;
-  const secret = env.ADMIN_SESSION_SECRET?.trim() || getEphemeralEdgeSecret();
-  const expected = await hmacSignHex(secret, `${empId}.${expStr}`);
-  return timingSafeEqualStr(sig, expected);
+  const sess = await verifySessionEdge(env, request);
+  return Boolean(sess.valid && sess.isAdmin);
+}
+
+export function sanitizeMasterStateEdge(
+  masterState: Record<string, unknown>,
+  isAdmin: boolean
+): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...masterState };
+  delete copy.staffPasswords;
+  delete copy._explicitPasswordResetEmpId;
+  delete copy._explicitClearArchive;
+  if (!isAdmin) {
+    delete copy.deletedArchive;
+  } else if (Array.isArray(copy.deletedArchive)) {
+    copy.deletedArchive = (copy.deletedArchive as Array<Record<string, unknown>>).map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const cleanEntry: Record<string, unknown> = { ...entry };
+      if (cleanEntry.data && typeof cleanEntry.data === "object") {
+        const cleanData: Record<string, unknown> = { ...(cleanEntry.data as Record<string, unknown>) };
+        delete cleanData._savedPassword;
+        cleanEntry.data = cleanData;
+      }
+      return cleanEntry;
+    });
+  }
+  return copy;
+}
+
+export function stripProtectedEdgePatchKeys(
+  patch: Record<string, unknown>,
+  isAdmin: boolean
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (k === "staffPasswords" || k === "_explicitPasswordResetEmpId" || k === "_explicitClearArchive") continue;
+    if (!isAdmin && (ADMIN_ONLY_STATE_KEYS.has(k) || k === "staff")) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+export async function checkEdgeLoginLockout(
+  env: EdgeEnv,
+  key: string
+): Promise<{ locked: boolean; retryAfterSec?: number }> {
+  if (!env.TECHNOLAB_KV) return { locked: false };
+  const raw = await env.TECHNOLAB_KV.get(`rl_lock:${key}`);
+  if (!raw) return { locked: false };
+  const untilMs = Number(raw);
+  if (Number.isFinite(untilMs) && untilMs > Date.now()) {
+    return { locked: true, retryAfterSec: Math.ceil((untilMs - Date.now()) / 1000) };
+  }
+  return { locked: false };
+}
+
+export async function recordEdgeLoginFailure(
+  env: EdgeEnv,
+  key: string,
+  maxAttempts = 5,
+  windowSec = 900
+): Promise<void> {
+  if (!env.TECHNOLAB_KV) return;
+  const countKey = `rl_cnt:${key}`;
+  const cur = Number((await env.TECHNOLAB_KV.get(countKey)) || "0") + 1;
+  if (cur >= maxAttempts) {
+    await env.TECHNOLAB_KV.put(`rl_lock:${key}`, String(Date.now() + windowSec * 1000), {
+      expirationTtl: windowSec,
+    });
+    await env.TECHNOLAB_KV.put(countKey, "0", { expirationTtl: 60 });
+  } else {
+    await env.TECHNOLAB_KV.put(countKey, String(cur), { expirationTtl: windowSec });
+  }
+}
+
+export async function clearEdgeLoginFailures(env: EdgeEnv, key: string): Promise<void> {
+  if (!env.TECHNOLAB_KV) return;
+  if (typeof env.TECHNOLAB_KV.delete === "function") {
+    await env.TECHNOLAB_KV.delete(`rl_cnt:${key}`).catch(() => {});
+    await env.TECHNOLAB_KV.delete(`rl_lock:${key}`).catch(() => {});
+  } else {
+    await env.TECHNOLAB_KV.put(`rl_cnt:${key}`, "0", { expirationTtl: 60 }).catch(() => {});
+    await env.TECHNOLAB_KV.put(`rl_lock:${key}`, "0", { expirationTtl: 60 }).catch(() => {});
+  }
 }
 
 export function computeAccreditationReadinessEdge(masterState: Record<string, unknown>) {

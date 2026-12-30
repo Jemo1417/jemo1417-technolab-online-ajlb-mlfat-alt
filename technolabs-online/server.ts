@@ -32,7 +32,6 @@ import {
 import crypto from "node:crypto";
 import {
   DEFAULT_ADMIN_EMP_ID,
-  DEFAULT_ADMIN_PASSWORD,
   DEFAULT_ADMIN_PHONE,
   DEFAULT_LAB_PHONE,
   DEFAULT_ROLE_PERMISSIONS,
@@ -41,11 +40,25 @@ import {
   normalizeAdminControls,
   normalizeStaffPermissionsUpdate,
   restoreDeletedArchiveRecord,
+  resolveBootstrapAdminPassword,
   verifyAdminPassword,
   verifyAdminSessionToken,
   type StaffMemberRecord,
   type StaffRole,
 } from "./server/adminTurboCore.ts";
+import {
+  AuthRateLimiter,
+  createUserSessionToken,
+  hashPassword,
+  isPasswordHash,
+  migratePlaintextPasswords,
+  resolveSessionSecret,
+  sanitizeMasterStateForClient,
+  stripAdminOnlyPatchKeys,
+  verifyPasswordHash,
+  verifyUserSessionToken,
+  type VerifiedUserSession,
+} from "./server/authSecurity.ts";
 import {
   AdminRecoveryStore,
   DEFAULT_OWNER_ADMIN_EMAIL,
@@ -84,6 +97,7 @@ import {
   getGithubStatusHandler,
   githubCallbackHandler,
   logoutGithubHandler,
+  parseCookies,
 } from "./server/githubAuth.ts";
 import { buildCleanProjectZip } from "./server/projectBundle.ts";
 
@@ -122,9 +136,52 @@ const HOST = getCliArg("--host") || "0.0.0.0";
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "20mb" }));
+  app.disable("x-powered-by");
 
-  // Lightweight zero-dependency gzip compression for HTML/JS/CSS/JSON (>1KB), bypassing SSE streams
+  const defaultCsp = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://accounts.google.com https://maps.googleapis.com https://cdnjs.cloudflare.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+    "font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+    "frame-ancestors 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(self)");
+    res.setHeader("Content-Security-Policy", defaultCsp);
+    if (isProduction) {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+    }
+    if (req.path.startsWith("/api/")) {
+      res.setHeader("Cache-Control", "no-store");
+    }
+    return next();
+  });
+
+  // Smaller default JSON body limit globally; larger limit only on state/restore endpoints
+  const largeJsonParser = express.json({ limit: "12mb" });
+  const defaultJsonParser = express.json({ limit: "4mb" });
+  app.use((req, res, next) => {
+    if (
+      req.path === "/api/worker" ||
+      req.path === "/api/worker/delta" ||
+      req.path === "/api/admin/restore-json"
+    ) {
+      return largeJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
+
+  // Non-blocking gzip compression for HTML/JS/CSS/JSON (>1KB), bypassing SSE streams
   app.use((req, res, next) => {
     const acceptEnc = String(req.headers["accept-encoding"] || "");
     if (!/\bgzip\b/i.test(acceptEnc) || req.path === "/api/sync/stream") {
@@ -139,12 +196,21 @@ async function startServer() {
       if (raw.length < 1024) {
         return origJson(body);
       }
-      const gz = zlib.gzipSync(raw, { level: 4 });
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Content-Encoding", "gzip");
-      res.setHeader("Vary", "Accept-Encoding");
-      res.setHeader("Content-Length", String(gz.length));
-      return res.end(gz);
+      zlib.gzip(raw, { level: 4 }, (err, gz) => {
+        if (res.headersSent) return;
+        if (err) {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Content-Length", String(raw.length));
+          res.end(raw);
+          return;
+        }
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Length", String(gz.length));
+        res.end(gz);
+      });
+      return res;
     }) as typeof res.json;
 
     const origSendFile = res.sendFile.bind(res);
@@ -154,9 +220,8 @@ async function startServer() {
       if (!compressible || res.headersSent || res.getHeader("Content-Encoding")) {
         return (origSendFile as (...a: unknown[]) => unknown)(filePath, options, cb);
       }
-      try {
-        const stat = fs.statSync(filePath);
-        if (stat.size < 1024 || stat.size > 5 * 1024 * 1024) {
+      fs.stat(filePath, (statErr, stat) => {
+        if (statErr || !stat || stat.size < 1024 || stat.size > 5 * 1024 * 1024) {
           return (origSendFile as (...a: unknown[]) => unknown)(filePath, options, cb);
         }
         const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
@@ -172,34 +237,441 @@ async function startServer() {
           ".json": "application/json; charset=utf-8",
           ".svg": "image/svg+xml",
         };
-        const raw = fs.readFileSync(filePath);
-        const gz = zlib.gzipSync(raw, { level: 5 });
-        res.setHeader("Content-Type", mimeMap[ext] || "application/octet-stream");
-        res.setHeader("Content-Encoding", "gzip");
-        res.setHeader("Vary", "Accept-Encoding");
-        res.setHeader("Content-Length", String(gz.length));
-        return res.end(gz);
-      } catch {
-        return (origSendFile as (...a: unknown[]) => unknown)(filePath, options, cb);
-      }
+        fs.readFile(filePath, (readErr, raw) => {
+          if (readErr || res.headersSent) {
+            return (origSendFile as (...a: unknown[]) => unknown)(filePath, options, cb);
+          }
+          zlib.gzip(raw, { level: 5 }, (gzErr, gz) => {
+            if (res.headersSent) return;
+            res.setHeader("Content-Type", mimeMap[ext] || "application/octet-stream");
+            if (gzErr) {
+              res.setHeader("Content-Length", String(raw.length));
+              res.end(raw);
+              return;
+            }
+            res.setHeader("Content-Encoding", "gzip");
+            res.setHeader("Vary", "Accept-Encoding");
+            res.setHeader("Content-Length", String(gz.length));
+            res.end(gz);
+          });
+        });
+      });
+      return res;
     }) as typeof res.sendFile;
 
     return next();
   });
 
-  // 1. TechnoLabs Worker Bridge (/api/worker) - Ultra-fast pre-gzipped ETag + SSE real-time sync
-  let cachedWorkerPayload: { hash: string; raw: Buffer; gz: Buffer } | null = null;
+  // Security & Auth Primitives (session tokens, cookies, rate limiter)
+  const ADMIN_TOKEN_SECRET = resolveSessionSecret(process.env);
+  const authRateLimiter = new AuthRateLimiter();
 
-  app.get("/api/worker", (req, res) => {
-    res.setHeader("Cache-Control", "no-cache");
+  type AuthedRequest = express.Request & {
+    authSession?: { empId: string; role: string; isAdmin: boolean };
+  };
+
+  const getClientIp = (req: express.Request): string => {
+    const fwd = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+    return fwd || req.socket.remoteAddress || "unknown";
+  };
+
+  const isSecureRequest = (req: express.Request): boolean =>
+    isProduction || req.secure || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+
+  const setSessionCookies = (
+    res: express.Response,
+    req: express.Request,
+    tokens: { sessionToken?: string; adminToken?: string }
+  ) => {
+    const baseOpts = {
+      httpOnly: true,
+      sameSite: "lax" as const,
+      secure: isSecureRequest(req),
+      path: "/",
+      maxAge: 12 * 60 * 60 * 1000,
+    };
+    if (tokens.sessionToken) {
+      res.cookie("tl_session", tokens.sessionToken, baseOpts);
+    }
+    if (tokens.adminToken) {
+      res.cookie("tl_admin_token", tokens.adminToken, baseOpts);
+    }
+  };
+
+  const clearSessionCookies = (res: express.Response, req: express.Request) => {
+    const baseOpts = {
+      httpOnly: true,
+      sameSite: "lax" as const,
+      secure: isSecureRequest(req),
+      path: "/",
+    };
+    res.clearCookie("tl_session", baseOpts);
+    res.clearCookie("tl_admin_token", baseOpts);
+  };
+
+  const extractSession = (req: express.Request): VerifiedUserSession => {
+    const cookies = parseCookies(req.headers.cookie);
+    const adminHeader = typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"].trim() : "";
+    const sessionHeader = typeof req.headers["x-session-token"] === "string" ? req.headers["x-session-token"].trim() : "";
+    const bearerHeader =
+      typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ")
+        ? req.headers.authorization.slice(7).trim()
+        : "";
+
+    const candidates = [
+      adminHeader,
+      sessionHeader,
+      bearerHeader,
+      cookies.tl_admin_token || "",
+      cookies.tl_session || "",
+    ].filter(Boolean);
+
+    for (const token of candidates) {
+      const verified = verifyUserSessionToken(token, ADMIN_TOKEN_SECRET);
+      if (verified.valid) return verified;
+    }
+    return { valid: false };
+  };
+
+  const extractAdminSession = (req: express.Request): boolean => {
+    const cookies = parseCookies(req.headers.cookie);
+    const candidates = [
+      typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"].trim() : "",
+      typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ")
+        ? req.headers.authorization.slice(7).trim()
+        : "",
+      cookies.tl_admin_token || "",
+      cookies.tl_session || "",
+    ].filter(Boolean);
+
+    for (const token of candidates) {
+      const legacy = verifyAdminSessionToken(token, ADMIN_TOKEN_SECRET);
+      if (legacy.valid) return true;
+      const unified = verifyUserSessionToken(token, ADMIN_TOKEN_SECRET);
+      if (unified.valid && unified.isAdmin) return true;
+    }
+    return false;
+  };
+
+  const requireSession: express.RequestHandler = (req, res, next) => {
+    const session = extractSession(req);
+    if (!session.valid || !session.empId) {
+      return res.status(401).json({
+        success: false,
+        error: "يجب تسجيل الدخول أولاً للوصول إلى هذا المورد.",
+      });
+    }
+    (req as AuthedRequest).authSession = {
+      empId: session.empId,
+      role: session.role || "staff",
+      isAdmin: Boolean(session.isAdmin),
+    };
+    return next();
+  };
+
+  const requireJamalAdmin: express.RequestHandler = (req, res, next) => {
+    if (!extractAdminSession(req)) {
+      return res.status(403).json({
+        success: false,
+        error: "صلاحية مرفوضة: لوحة التحكم الإدارية مخصصة لحساب الأدمن (32726) فقط.",
+      });
+    }
+    (req as AuthedRequest).authSession = {
+      empId: DEFAULT_ADMIN_EMP_ID,
+      role: "admin",
+      isAdmin: true,
+    };
+    return next();
+  };
+
+  // Boot-time password migration (plaintext -> PBKDF2-SHA256) & optional ADMIN_INITIAL_PASSWORD bootstrap
+  try {
+    const bootDb = readStoredDatabase();
+    if (bootDb.master_state) {
+      const rawPwds =
+        bootDb.master_state.staffPasswords && typeof bootDb.master_state.staffPasswords === "object"
+          ? (bootDb.master_state.staffPasswords as Record<string, unknown>)
+          : {};
+      const { next: hashedPwds, migrated } = migratePlaintextPasswords(rawPwds);
+      let needsBootSave = migrated;
+
+      if (!hashedPwds[DEFAULT_ADMIN_EMP_ID]) {
+        const bootstrapPwd = resolveBootstrapAdminPassword(process.env);
+        if (bootstrapPwd) {
+          hashedPwds[DEFAULT_ADMIN_EMP_ID] = hashPassword(bootstrapPwd);
+          needsBootSave = true;
+        }
+      }
+      const nextControls = normalizeAdminControls(bootDb.master_state.adminControls);
+      if (!bootDb.master_state.adminControls || bootDb.master_state.labPhone !== nextControls.labPhone) {
+        needsBootSave = true;
+      }
+      if (needsBootSave) {
+        saveMasterState(
+          {
+            ...bootDb.master_state,
+            staffPasswords: hashedPwds,
+            adminPhone: nextControls.adminPhone,
+            labPhone: nextControls.labPhone,
+            waTargetPhone: normalizeWhatsAppPhone(
+              String(bootDb.master_state.waTargetPhone || nextControls.adminPhone)
+            ),
+            waLabPhone: normalizeWhatsAppPhone(nextControls.labPhone),
+            adminControls: nextControls,
+          },
+          { trustedAdmin: true }
+        );
+      }
+    }
+  } catch {
+    // Non-fatal boot migration
+  }
+
+  // Unified Staff & Admin Authentication Routes
+  app.post("/api/auth/login", (req, res) => {
+    const empId = String(req.body?.emp_id || "").trim();
+    const password = String(req.body?.password || "").trim();
+    const rateKey = `login:${getClientIp(req)}:${empId || "empty"}`;
+
+    const lock = authRateLimiter.isLocked(rateKey);
+    if (lock.locked) {
+      return res.status(429).json({
+        success: false,
+        retryAfterSec: lock.retryAfterSec,
+        error: "تم إيقاف محاولات الدخول مؤقتاً بسبب محاولات متكررة غير صحيحة. يرجى المحاولة لاحقاً.",
+      });
+    }
+
+    if (!empId || !password) {
+      return res.status(400).json({
+        success: false,
+        error: "يرجى إدخال الرقم الوظيفي وكلمة المرور.",
+      });
+    }
+
+    const db = readStoredDatabase();
+    const masterState = (db.master_state || {}) as Record<string, unknown>;
+    const staffList = Array.isArray(masterState.staff)
+      ? (masterState.staff as StaffMemberRecord[])
+      : [];
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+
+    if (empId === DEFAULT_ADMIN_EMP_ID) {
+      if (!verifyAdminPassword(masterState, empId, password, process.env)) {
+        authRateLimiter.checkAndRecordFailure(rateKey, 5, 15 * 60 * 1000);
+        return res.status(401).json({
+          success: false,
+          error: "بيانات الدخول غير صحيحة.",
+        });
+      }
+      // Auto-upgrade legacy plaintext admin password to PBKDF2
+      const savedPwds =
+        masterState.staffPasswords && typeof masterState.staffPasswords === "object"
+          ? { ...(masterState.staffPasswords as Record<string, string>) }
+          : {};
+      if (db.master_state && !isPasswordHash(savedPwds[empId])) {
+        savedPwds[empId] = hashPassword(password);
+        saveMasterState({ ...masterState, staffPasswords: savedPwds }, { trustedAdmin: true });
+      }
+      authRateLimiter.clearKey(rateKey);
+      const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+      const adminToken = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
+      setSessionCookies(res, req, { sessionToken, adminToken });
+      const controls = normalizeAdminControls(masterState.adminControls);
+      return res.json({
+        success: true,
+        token: sessionToken,
+        adminToken,
+        emp_id: DEFAULT_ADMIN_EMP_ID,
+        controls,
+        mustChangePassword: false,
+        user: {
+          emp_id: DEFAULT_ADMIN_EMP_ID,
+          name: matched?.name || "Jamal Asiri",
+          role: "admin",
+          section: matched?.section || "QUALITY",
+          permissions: Array.isArray(matched?.permissions) ? matched.permissions : DEFAULT_ROLE_PERMISSIONS.admin,
+        },
+      });
+    }
+
+    if (!matched) {
+      authRateLimiter.checkAndRecordFailure(rateKey, 5, 15 * 60 * 1000);
+      return res.status(401).json({
+        success: false,
+        error: "بيانات الدخول غير صحيحة.",
+      });
+    }
+
+    const savedPwds =
+      masterState.staffPasswords && typeof masterState.staffPasswords === "object"
+        ? { ...(masterState.staffPasswords as Record<string, string>) }
+        : {};
+    const storedPwd = savedPwds[empId];
+    let authenticated = false;
+    let mustChangePassword = false;
+
+    if (typeof storedPwd === "string" && storedPwd.trim().length > 0) {
+      const check = verifyPasswordHash(password, storedPwd);
+      authenticated = check.valid;
+      if (check.valid && check.needsRehash && db.master_state) {
+        savedPwds[empId] = hashPassword(password);
+        saveMasterState({ ...masterState, staffPasswords: savedPwds }, { trustedAdmin: true });
+      }
+    } else if (process.env.ALLOW_EMP_ID_INITIAL_PASSWORD !== "false") {
+      // Transitional first-login compatibility for staff without a custom password yet
+      const initCheck = verifyPasswordHash(password, empId);
+      authenticated = initCheck.valid;
+      mustChangePassword = initCheck.valid;
+    }
+
+    if (!authenticated) {
+      authRateLimiter.checkAndRecordFailure(rateKey, 5, 15 * 60 * 1000);
+      return res.status(401).json({
+        success: false,
+        error: "بيانات الدخول غير صحيحة.",
+      });
+    }
+
+    const effective = resolveEffectiveUserAccess(masterState.accessGovernance, {
+      emp_id: empId,
+      role: matched.role || "staff",
+      section: matched.section || "",
+    });
+    if (effective.suspended) {
+      return res.status(403).json({
+        success: false,
+        error: "تم إيقاف هذا الحساب مؤقتاً بواسطة مدير النظام.",
+      });
+    }
+    if (effective.maintenanceBlocked) {
+      return res.status(503).json({
+        success: false,
+        error: effective.maintenanceMessage,
+      });
+    }
+
+    authRateLimiter.clearKey(rateKey);
+    const resolvedRole = matched.role && matched.role !== "admin" ? matched.role : "staff";
+    const sessionToken = createUserSessionToken(empId, resolvedRole, ADMIN_TOKEN_SECRET);
+    setSessionCookies(res, req, { sessionToken });
+    return res.json({
+      success: true,
+      token: sessionToken,
+      emp_id: empId,
+      mustChangePassword: mustChangePassword || effective.forcePasswordChange,
+      user: {
+        emp_id: empId,
+        name: matched.name,
+        role: resolvedRole,
+        section: matched.section || "",
+        permissions: Array.isArray(matched.permissions) ? matched.permissions : [],
+      },
+    });
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    clearSessionCookies(res, req);
+    return res.json({ success: true });
+  });
+
+  app.get("/api/auth/me", requireSession, (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    return res.json({
+      success: true,
+      authenticated: true,
+      emp_id: sess.empId,
+      role: sess.role,
+      isAdmin: sess.isAdmin,
+    });
+  });
+
+  app.post("/api/auth/change-password", requireSession, (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    const currentPassword = String(req.body?.currentPassword || "").trim();
+    const newPassword = String(req.body?.newPassword || "").trim();
+    const confirmPassword = String(req.body?.confirmPassword || "").trim();
+    const minLen = sess.isAdmin ? 10 : 8;
+
+    if (newPassword.length < minLen) {
+      return res.status(400).json({
+        success: false,
+        error: `يجب أن تتكون كلمة المرور الجديدة من ${minLen} خانات على الأقل.`,
+      });
+    }
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({
+        success: false,
+        error: "كلمة المرور الجديدة وتأكيدها غير متطابقتين.",
+      });
+    }
+
+    const db = readStoredDatabase();
+    if (!db.master_state) {
+      return res.status(400).json({ success: false, error: "لا توجد قاعدة بيانات محملة بعد." });
+    }
+    const existingPwds =
+      db.master_state.staffPasswords && typeof db.master_state.staffPasswords === "object"
+        ? { ...(db.master_state.staffPasswords as Record<string, string>) }
+        : {};
+
+    let currentValid = false;
+    if (sess.empId === DEFAULT_ADMIN_EMP_ID) {
+      currentValid = verifyAdminPassword(db.master_state, sess.empId, currentPassword, process.env);
+    } else if (existingPwds[sess.empId]) {
+      currentValid = verifyPasswordHash(currentPassword, existingPwds[sess.empId]).valid;
+    } else if (process.env.ALLOW_EMP_ID_INITIAL_PASSWORD !== "false") {
+      currentValid = verifyPasswordHash(currentPassword, sess.empId).valid;
+    }
+
+    if (!currentValid) {
+      return res.status(401).json({
+        success: false,
+        error: "كلمة المرور الحالية غير صحيحة.",
+      });
+    }
+
+    existingPwds[sess.empId] = hashPassword(newPassword);
+    const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
+    const saved = saveMasterState(
+      {
+        ...db.master_state,
+        staffPasswords: existingPwds,
+        auditLogs: [
+          {
+            user: sess.empId,
+            action: `تحديث كلمة المرور للمستخدم (${sess.empId}) بنجاح`,
+            time: new Date().toLocaleString("en-GB"),
+          },
+          ...existingLogs.slice(0, 299),
+        ],
+      },
+      { trustedAdmin: true }
+    );
+    broadcastSyncUpdate({
+      versionHash: saved.versionHash || "",
+      updatedAt: saved.updatedAt,
+      reason: "password_updated",
+    });
+    return res.json({ success: true, versionHash: saved.versionHash });
+  });
+
+  // 1. TechnoLabs Worker Bridge (/api/worker) - Authenticated ETag + non-blocking gzip sync
+  const cachedWorkerPayloads = new Map<string, { hash: string; raw: Buffer; gz: Buffer }>();
+
+  app.get("/api/worker", requireSession, (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    res.setHeader("Cache-Control", "no-store");
     if (req.query.meta === "1") {
       return res.json(getStoredDatabaseVersion());
     }
     const db = readStoredDatabase();
     if (db.master_state) {
       const hash = db.versionHash || "";
-      if (hash) {
-        const etag = `"${hash}"`;
+      const cacheScope = sess.isAdmin ? "admin" : "staff";
+      const scopedHash = hash ? `${hash}-${cacheScope}` : "";
+      if (scopedHash) {
+        const etag = `"${scopedHash}"`;
         res.setHeader("ETag", etag);
         res.setHeader("X-State-Hash", hash);
         const ifNoneMatch = req.headers["if-none-match"];
@@ -207,93 +679,103 @@ async function startServer() {
           return res.status(304).end();
         }
       }
-      if (!cachedWorkerPayload || cachedWorkerPayload.hash !== hash || !hash) {
-        const raw = Buffer.from(JSON.stringify(db.master_state), "utf8");
+      const existingCached = cachedWorkerPayloads.get(cacheScope);
+      if (!existingCached || existingCached.hash !== scopedHash || !scopedHash) {
+        const sanitized = sanitizeMasterStateForClient(db.master_state, sess.isAdmin);
+        const raw = Buffer.from(JSON.stringify(sanitized), "utf8");
         const gz = raw.length >= 1024 ? zlib.gzipSync(raw, { level: 4 }) : raw;
-        cachedWorkerPayload = { hash, raw, gz };
+        cachedWorkerPayloads.set(cacheScope, { hash: scopedHash, raw, gz });
       }
+      const activePayload = cachedWorkerPayloads.get(cacheScope)!;
       const acceptEnc = String(req.headers["accept-encoding"] || "");
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader("Vary", "Accept-Encoding");
-      if (/\bgzip\b/i.test(acceptEnc) && cachedWorkerPayload.raw.length >= 1024) {
+      if (/\bgzip\b/i.test(acceptEnc) && activePayload.raw.length >= 1024) {
         res.setHeader("Content-Encoding", "gzip");
-        res.setHeader("Content-Length", String(cachedWorkerPayload.gz.length));
-        return res.end(cachedWorkerPayload.gz);
+        res.setHeader("Content-Length", String(activePayload.gz.length));
+        return res.end(activePayload.gz);
       }
-      res.setHeader("Content-Length", String(cachedWorkerPayload.raw.length));
-      return res.end(cachedWorkerPayload.raw);
+      res.setHeader("Content-Length", String(activePayload.raw.length));
+      return res.end(activePayload.raw);
     }
     return res.json({ empty: true, version: "v3.5 Pro + AI Autopilot" });
   });
 
-  app.get("/api/worker/version", (_req, res) => {
+  app.get("/api/worker/version", requireSession, (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     return res.json(getStoredDatabaseVersion());
   });
 
-  // Real-time Server-Sent Events stream for instant (<150ms) cross-device sync & governance push
-  app.get("/api/sync/stream", (req, res) => {
+  // Real-time Server-Sent Events stream (authenticated via HttpOnly cookie or token)
+  app.get("/api/sync/stream", requireSession, (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
     const clientId = registerSyncStreamClient(res, {
-      emp_id: typeof req.query.emp_id === "string" ? req.query.emp_id : undefined,
-      name: typeof req.query.name === "string" ? req.query.name : undefined,
-      role: typeof req.query.role === "string" ? req.query.role : undefined,
-      section: typeof req.query.section === "string" ? req.query.section : undefined,
-      activeScreen: typeof req.query.screen === "string" ? req.query.screen : undefined,
+      emp_id: sess.empId,
+      name: typeof req.query.name === "string" ? req.query.name.slice(0, 80) : undefined,
+      role: sess.role,
+      section: typeof req.query.section === "string" ? req.query.section.slice(0, 60) : undefined,
+      activeScreen: typeof req.query.screen === "string" ? req.query.screen.slice(0, 40) : undefined,
       userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : "",
     });
+    if (clientId < 0) return;
     req.on("close", () => {
       unregisterSyncStreamClient(clientId);
     });
   });
 
-  app.get("/api/sync/metrics", (_req, res) => {
+  app.get("/api/sync/metrics", requireJamalAdmin, (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     return res.json(getSyncMetrics());
   });
 
-  // Live session heartbeat so Admin can monitor active users and their current screens
-  app.post("/api/sessions/heartbeat", (req, res) => {
+  // Live session heartbeat (identity strictly derived from verified session)
+  app.post("/api/sessions/heartbeat", requireSession, (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
     const body = req.body || {};
-    const empId = String(body.emp_id || "").trim();
-    if (!empId) return res.json({ success: true });
     const session = recordSessionHeartbeat({
-      sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
-      emp_id: empId,
-      name: typeof body.name === "string" ? body.name : undefined,
-      role: typeof body.role === "string" ? body.role : undefined,
-      section: typeof body.section === "string" ? body.section : undefined,
-      activeScreen: typeof body.activeScreen === "string" ? body.activeScreen : undefined,
+      sessionId: typeof body.sessionId === "string" ? body.sessionId.slice(0, 80) : undefined,
+      emp_id: sess.empId,
+      name: typeof body.name === "string" ? body.name.slice(0, 80) : undefined,
+      role: sess.role,
+      section: typeof body.section === "string" ? body.section.slice(0, 60) : undefined,
+      activeScreen: typeof body.activeScreen === "string" ? body.activeScreen.slice(0, 40) : undefined,
       userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : "",
     });
     return res.json({ success: true, session });
   });
 
-  // Effective Server-Authoritative Governance Resolution for any logged-in user or guest
+  // Effective Server-Authoritative Governance Resolution (NEVER trusts ?role= query param)
   app.get("/api/governance/effective", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    const empId = typeof req.query.emp_id === "string" ? req.query.emp_id.trim() : "";
+    const verified = extractSession(req);
     const db = readStoredDatabase();
+    if (!verified.valid || !verified.empId) {
+      const guestEffective = resolveEffectiveUserAccess(db.master_state?.accessGovernance, null);
+      return res.json({ success: true, effective: guestEffective });
+    }
     const staffList = Array.isArray(db.master_state?.staff)
       ? (db.master_state?.staff as StaffMemberRecord[])
       : [];
-    const matched = empId ? staffList.find((s) => String(s.emp_id || "").trim() === empId) : null;
-    const roleHint = typeof req.query.role === "string" ? req.query.role.trim() : matched?.role || "";
-    const effective = resolveEffectiveUserAccess(
-      db.master_state?.accessGovernance,
-      empId
-        ? { emp_id: empId, role: matched?.role || roleHint || "staff", section: matched?.section || "" }
-        : null
-    );
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === verified.empId);
+    const effective = resolveEffectiveUserAccess(db.master_state?.accessGovernance, {
+      emp_id: verified.empId,
+      role: matched?.role || verified.role || "staff",
+      section: matched?.section || "",
+    });
     return res.json({ success: true, effective });
   });
 
-  // Staff broadcast read acknowledgement
-  app.post("/api/broadcast/ack", (req, res) => {
-    const empId = String(req.body?.emp_id || "").trim();
-    const name = String(req.body?.name || "").trim();
-    if (!empId) return res.status(400).json({ success: false, error: "الرقم الوظيفي مطلوب." });
+  // Staff broadcast read acknowledgement (identity strictly derived from session)
+  app.post("/api/broadcast/ack", requireSession, (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    const empId = sess.empId;
     const db = readStoredDatabase();
     if (!db.master_state) return res.status(400).json({ success: false, error: "لا توجد قاعدة بيانات." });
+    const staffList = Array.isArray(db.master_state.staff)
+      ? (db.master_state.staff as StaffMemberRecord[])
+      : [];
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+    const name = matched?.name || String(req.body?.name || empId).trim().slice(0, 80);
 
     const gov = normalizeAccessGovernance(db.master_state.accessGovernance);
     if (!gov.broadcast) return res.json({ success: true, acknowledged: true });
@@ -305,18 +787,21 @@ async function startServer() {
       });
       gov.updatedAt = new Date().toISOString();
       const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
-      const saved = saveMasterState({
-        ...db.master_state,
-        accessGovernance: gov,
-        auditLogs: [
-          {
-            user: `${name || empId} (${empId})`,
-            action: `تأكيد قراءة تعميم الأدمن: "${gov.broadcast.message.slice(0, 60)}"`,
-            time: new Date().toLocaleString("en-GB"),
-          },
-          ...existingLogs.slice(0, 299),
-        ],
-      });
+      const saved = saveMasterState(
+        {
+          ...db.master_state,
+          accessGovernance: gov,
+          auditLogs: [
+            {
+              user: `${name || empId} (${empId})`,
+              action: `تأكيد قراءة تعميم الأدمن: "${gov.broadcast.message.slice(0, 60)}"`,
+              time: new Date().toLocaleString("en-GB"),
+            },
+            ...existingLogs.slice(0, 299),
+          ],
+        },
+        { trustedAdmin: true }
+      );
       broadcastGovernanceEvent("broadcast_updated", {
         broadcast: gov.broadcast,
         versionHash: saved.versionHash || "",
@@ -325,61 +810,47 @@ async function startServer() {
     return res.json({ success: true, broadcast: gov.broadcast });
   });
 
-  // Ensure Admin (32726) default password (admin0000) & official phones (0505610803 / 0543296054) are persisted
-  const ADMIN_TOKEN_SECRET =
-    process.env.ADMIN_SESSION_SECRET?.trim() ||
-    crypto.randomBytes(32).toString("hex");
-
-  try {
-    const bootDb = readStoredDatabase();
-    if (bootDb.master_state) {
-      const existingPwds =
-        bootDb.master_state.staffPasswords && typeof bootDb.master_state.staffPasswords === "object"
-          ? { ...(bootDb.master_state.staffPasswords as Record<string, string>) }
-          : {};
-      let needsBootSave = false;
-      if (!existingPwds[DEFAULT_ADMIN_EMP_ID]) {
-        existingPwds[DEFAULT_ADMIN_EMP_ID] = DEFAULT_ADMIN_PASSWORD;
-        needsBootSave = true;
-      }
-      const nextControls = normalizeAdminControls(bootDb.master_state.adminControls);
-      if (!bootDb.master_state.adminControls || bootDb.master_state.labPhone !== nextControls.labPhone) {
-        needsBootSave = true;
-      }
-      if (needsBootSave) {
-        saveMasterState({
-          ...bootDb.master_state,
-          staffPasswords: existingPwds,
-          adminPhone: nextControls.adminPhone,
-          labPhone: nextControls.labPhone,
-          waTargetPhone: normalizeWhatsAppPhone(
-            String(bootDb.master_state.waTargetPhone || nextControls.adminPhone)
-          ),
-          waLabPhone: normalizeWhatsAppPhone(nextControls.labPhone),
-          adminControls: nextControls,
-        });
-      }
-    }
-  } catch {
-    // Non-fatal boot migration
-  }
-
-  // Strict Jamal Admin (32726) authentication endpoint
+  // Strict Jamal Admin (32726) authentication endpoint with rate limiting & lockout
   app.post("/api/admin/auth", (req, res) => {
     const empId = String(req.body?.emp_id || "").trim();
     const password = String(req.body?.password || "").trim();
+    const rateKey = `admin_auth:${getClientIp(req)}`;
+    const lock = authRateLimiter.isLocked(rateKey);
+    if (lock.locked) {
+      return res.status(429).json({
+        success: false,
+        retryAfterSec: lock.retryAfterSec,
+        error: "تم قفل محاولات دخول الأدمن مؤقتاً بسبب تكرار الخطأ. يرجى المحاولة لاحقاً.",
+      });
+    }
     const db = readStoredDatabase();
-    if (!verifyAdminPassword(db.master_state, empId, password)) {
+    if (!verifyAdminPassword(db.master_state, empId, password, process.env)) {
+      authRateLimiter.checkAndRecordFailure(rateKey, 5, 15 * 60 * 1000);
       return res.status(401).json({
         success: false,
         error: "بيانات الدخول الإدارية غير صحيحة. هذه الصفحة مخصصة لمدير النظام فقط (32726).",
       });
     }
+    // Upgrade legacy plaintext password on successful login
+    if (db.master_state) {
+      const savedPwds =
+        db.master_state.staffPasswords && typeof db.master_state.staffPasswords === "object"
+          ? { ...(db.master_state.staffPasswords as Record<string, string>) }
+          : {};
+      if (!isPasswordHash(savedPwds[DEFAULT_ADMIN_EMP_ID])) {
+        savedPwds[DEFAULT_ADMIN_EMP_ID] = hashPassword(password);
+        saveMasterState({ ...db.master_state, staffPasswords: savedPwds }, { trustedAdmin: true });
+      }
+    }
+    authRateLimiter.clearKey(rateKey);
     const token = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
+    const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+    setSessionCookies(res, req, { sessionToken, adminToken: token });
     const controls = normalizeAdminControls(db.master_state?.adminControls);
     return res.json({
       success: true,
       token,
+      sessionToken,
       emp_id: DEFAULT_ADMIN_EMP_ID,
       controls,
     });
@@ -404,7 +875,6 @@ async function startServer() {
       whatsappProviderLabel: waStatus.providerLabel,
       maskedAdminPhone: maskSaudiPhone(controls.adminPhone),
       recoveryKeyConfigured,
-      hasActiveOtp: adminRecoveryStore.hasActiveOtp(),
     });
   });
 
@@ -520,15 +990,14 @@ async function startServer() {
         if (!verifyAdminOwnerEmail(decoded.email, Boolean(decoded.email_verified), expectedOwnerEmail)) {
           return res.status(403).json({
             success: false,
-            error: `حساب Google المُستخدم (${decoded.email || "غير معروف"}) لا يطابق بريد مالك النظام المعتمد (${maskEmailAddress(expectedOwnerEmail)}).`,
+            error: `حساب Google المُستخدم (${maskEmailAddress(decoded.email || "")}) لا يطابق بريد مالك النظام المعتمد (${maskEmailAddress(expectedOwnerEmail)}).`,
           });
         }
         methodAuditLabel = `حساب Google المالك (${maskEmailAddress(decoded.email || expectedOwnerEmail)})`;
-      } catch (err) {
+      } catch {
         return res.status(401).json({
           success: false,
           error: "تعذر التحقق من جلسة Google. يرجى إعادة النقر على زر التحقق بحساب Google والمحاولة مجدداً.",
-          detail: err instanceof Error ? err.message : undefined,
         });
       }
     } else if (method === "whatsapp_otp") {
@@ -567,23 +1036,26 @@ async function startServer() {
       baseState.staffPasswords && typeof baseState.staffPasswords === "object"
         ? { ...(baseState.staffPasswords as Record<string, string>) }
         : {};
-    existingPwds[DEFAULT_ADMIN_EMP_ID] = pwdCheck.cleaned;
+    existingPwds[DEFAULT_ADMIN_EMP_ID] = hashPassword(pwdCheck.cleaned);
 
     const existingLogs = Array.isArray(baseState.auditLogs)
       ? (baseState.auditLogs as Array<Record<string, unknown>>)
       : [];
-    const saved = saveMasterState({
-      ...baseState,
-      staffPasswords: existingPwds,
-      auditLogs: [
-        {
-          user: `Jamal Asiri (${DEFAULT_ADMIN_EMP_ID}) [RECOVERY]`,
-          action: `إعادة تعيين كلمة مرور الأدمن عبر ${methodAuditLabel}`,
-          time: new Date().toLocaleString("en-GB"),
-        },
-        ...existingLogs.slice(0, 299),
-      ],
-    });
+    const saved = saveMasterState(
+      {
+        ...baseState,
+        staffPasswords: existingPwds,
+        auditLogs: [
+          {
+            user: `Jamal Asiri (${DEFAULT_ADMIN_EMP_ID}) [RECOVERY]`,
+            action: `إعادة تعيين كلمة مرور الأدمن عبر ${methodAuditLabel}`,
+            time: new Date().toLocaleString("en-GB"),
+          },
+          ...existingLogs.slice(0, 299),
+        ],
+      },
+      { trustedAdmin: true }
+    );
 
     broadcastSyncUpdate({
       versionHash: saved.versionHash || "",
@@ -592,32 +1064,18 @@ async function startServer() {
     });
 
     const token = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
+    const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+    setSessionCookies(res, req, { sessionToken, adminToken: token });
     const controls = normalizeAdminControls(saved.master_state?.adminControls);
     return res.json({
       success: true,
       token,
+      sessionToken,
       emp_id: DEFAULT_ADMIN_EMP_ID,
       controls,
       message: "تم التحقق من هويتك وتعيين كلمة المرور الجديدة لحساب الأدمن (32726) بنجاح.",
     });
   });
-
-  // Strict server-side Admin-Only Guard: blocks all non-admin users from invoking Admin APIs
-  const requireJamalAdmin: express.RequestHandler = (req, res, next) => {
-    const rawHeader =
-      (typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"] : "") ||
-      (typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ")
-        ? req.headers.authorization.slice(7).trim()
-        : "");
-    const verified = verifyAdminSessionToken(rawHeader, ADMIN_TOKEN_SECRET);
-    if (!verified.valid) {
-      return res.status(403).json({
-        success: false,
-        error: "صلاحية مرفوضة: لوحة التحكم الإدارية مخصصة لحساب الأدمن (32726) فقط.",
-      });
-    }
-    return next();
-  };
 
   app.post("/api/sync/broadcast", requireJamalAdmin, (_req, res) => {
     const db = readStoredDatabase();
@@ -679,16 +1137,19 @@ async function startServer() {
       ...existingLogs.slice(0, 299),
     ];
 
-    const saved = saveMasterState({
-      ...db.master_state,
-      staff: nextStaff,
-      adminPhone: nextControls.adminPhone,
-      labPhone: nextControls.labPhone,
-      waTargetPhone: primaryTarget,
-      waLabPhone: waLab,
-      adminControls: nextControls,
-      auditLogs: nextLogs,
-    });
+    const saved = saveMasterState(
+      {
+        ...db.master_state,
+        staff: nextStaff,
+        adminPhone: nextControls.adminPhone,
+        labPhone: nextControls.labPhone,
+        waTargetPhone: primaryTarget,
+        waLabPhone: waLab,
+        adminControls: nextControls,
+        auditLogs: nextLogs,
+      },
+      { trustedAdmin: true }
+    );
 
     broadcastSyncUpdate({
       versionHash: saved.versionHash || "",
@@ -710,8 +1171,12 @@ async function startServer() {
     const started = Date.now();
     const targetEmpId = String(req.body?.emp_id || DEFAULT_ADMIN_EMP_ID).trim();
     const newPassword = String(req.body?.newPassword || "").trim();
-    if (newPassword.length < 4) {
-      return res.status(400).json({ success: false, error: "يجب أن تتكون كلمة المرور الجديدة من 4 خانات على الأقل." });
+    const minLen = targetEmpId === DEFAULT_ADMIN_EMP_ID ? 10 : 8;
+    if (newPassword.length < minLen) {
+      return res.status(400).json({
+        success: false,
+        error: `يجب أن تتكون كلمة المرور الجديدة من ${minLen} خانات على الأقل.`,
+      });
     }
     const db = readStoredDatabase();
     if (!db.master_state) {
@@ -721,7 +1186,7 @@ async function startServer() {
       db.master_state.staffPasswords && typeof db.master_state.staffPasswords === "object"
         ? { ...(db.master_state.staffPasswords as Record<string, string>) }
         : {};
-    existingPwds[targetEmpId] = newPassword;
+    existingPwds[targetEmpId] = hashPassword(newPassword);
 
     const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
     const nextLogs = [
@@ -736,11 +1201,14 @@ async function startServer() {
       ...existingLogs.slice(0, 299),
     ];
 
-    const saved = saveMasterState({
-      ...db.master_state,
-      staffPasswords: existingPwds,
-      auditLogs: nextLogs,
-    });
+    const saved = saveMasterState(
+      {
+        ...db.master_state,
+        staffPasswords: existingPwds,
+        auditLogs: nextLogs,
+      },
+      { trustedAdmin: true }
+    );
     broadcastSyncUpdate({
       versionHash: saved.versionHash || "",
       updatedAt: saved.updatedAt,
@@ -798,18 +1266,21 @@ async function startServer() {
       return res.status(404).json({ success: false, error: "السجل غير موجود في أرشيف المحذوفات." });
     }
     const existingLogs = Array.isArray(result.nextState.auditLogs) ? result.nextState.auditLogs : [];
-    const saved = saveMasterState({
-      ...result.nextState,
-      _explicitClearArchive: true,
-      auditLogs: [
-        {
-          user: "Jamal Asiri (32726) [ADMIN]",
-          action: `استرجاع سجل محذوف من أرشيف الأدمن: ${result.title || archiveId}`,
-          time: new Date().toLocaleString("en-GB"),
-        },
-        ...existingLogs.slice(0, 299),
-      ],
-    });
+    const saved = saveMasterState(
+      {
+        ...result.nextState,
+        _explicitClearArchive: true,
+        auditLogs: [
+          {
+            user: "Jamal Asiri (32726) [ADMIN]",
+            action: `استرجاع سجل محذوف من أرشيف الأدمن: ${result.title || archiveId}`,
+            time: new Date().toLocaleString("en-GB"),
+          },
+          ...existingLogs.slice(0, 299),
+        ],
+      },
+      { trustedAdmin: true }
+    );
     broadcastSyncUpdate({
       versionHash: saved.versionHash || "",
       updatedAt: saved.updatedAt,
@@ -912,19 +1383,22 @@ async function startServer() {
     };
 
     const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
-    const saved = saveMasterState({
-      ...db.master_state,
-      adminControls: syncedControls,
-      accessGovernance: nextGovernance,
-      auditLogs: [
-        {
-          user: "Jamal Asiri (32726) [ADMIN]",
-          action: "تحديث منظومة التحكم الشامل في شاشات وخواص المستخدمين وبثها لحظياً",
-          time: new Date().toLocaleString("en-GB"),
-        },
-        ...existingLogs.slice(0, 299),
-      ],
-    });
+    const saved = saveMasterState(
+      {
+        ...db.master_state,
+        adminControls: syncedControls,
+        accessGovernance: nextGovernance,
+        auditLogs: [
+          {
+            user: "Jamal Asiri (32726) [ADMIN]",
+            action: "تحديث منظومة التحكم الشامل في شاشات وخواص المستخدمين وبثها لحظياً",
+            time: new Date().toLocaleString("en-GB"),
+          },
+          ...existingLogs.slice(0, 299),
+        ],
+      },
+      { trustedAdmin: true }
+    );
 
     const delivered = broadcastGovernanceEvent("policy_updated", {
       versionHash: saved.versionHash || "",
@@ -953,18 +1427,21 @@ async function startServer() {
     }
     const defaults = createDefaultAccessGovernance();
     const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
-    const saved = saveMasterState({
-      ...db.master_state,
-      accessGovernance: defaults,
-      auditLogs: [
-        {
-          user: "Jamal Asiri (32726) [ADMIN]",
-          action: "استعادة الإعدادات الافتراضية الآمنة لمنظومة الشاشات والخواص",
-          time: new Date().toLocaleString("en-GB"),
-        },
-        ...existingLogs.slice(0, 299),
-      ],
-    });
+    const saved = saveMasterState(
+      {
+        ...db.master_state,
+        accessGovernance: defaults,
+        auditLogs: [
+          {
+            user: "Jamal Asiri (32726) [ADMIN]",
+            action: "استعادة الإعدادات الافتراضية الآمنة لمنظومة الشاشات والخواص",
+            time: new Date().toLocaleString("en-GB"),
+          },
+          ...existingLogs.slice(0, 299),
+        ],
+      },
+      { trustedAdmin: true }
+    );
     const delivered = broadcastGovernanceEvent("policy_updated", {
       versionHash: saved.versionHash || "",
       updatedAt: defaults.updatedAt,
@@ -1005,19 +1482,22 @@ async function startServer() {
     };
 
     const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
-    const saved = saveMasterState({
-      ...db.master_state,
-      adminControls: syncedControls,
-      accessGovernance: gov,
-      auditLogs: [
-        {
-          user: "Jamal Asiri (32726) [ADMIN]",
-          action: msg ? `إرسال بث إداري عاجل للمستخدمين: "${msg.slice(0, 70)}"` : "إزالة شريط البث الإداري",
-          time: new Date().toLocaleString("en-GB"),
-        },
-        ...existingLogs.slice(0, 299),
-      ],
-    });
+    const saved = saveMasterState(
+      {
+        ...db.master_state,
+        adminControls: syncedControls,
+        accessGovernance: gov,
+        auditLogs: [
+          {
+            user: "Jamal Asiri (32726) [ADMIN]",
+            action: msg ? `إرسال بث إداري عاجل للمستخدمين: "${msg.slice(0, 70)}"` : "إزالة شريط البث الإداري",
+            time: new Date().toLocaleString("en-GB"),
+          },
+          ...existingLogs.slice(0, 299),
+        ],
+      },
+      { trustedAdmin: true }
+    );
 
     const delivered = broadcastGovernanceEvent("broadcast_updated", {
       broadcast: gov.broadcast,
@@ -1048,20 +1528,23 @@ async function startServer() {
     const db = readStoredDatabase();
     if (db.master_state) {
       const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
-      saveMasterState({
-        ...db.master_state,
-        auditLogs: [
-          {
-            user: "Jamal Asiri (32726) [ADMIN]",
-            action:
-              targetEmpId === "ALL_NON_ADMIN"
-                ? "إنهاء جميع جلسات المستخدمين النشطة عن بُعد (عدا الأدمن)"
-                : `إنهاء جلسة الموظف (${targetEmpId}) عن بُعد بواسطة الأدمن`,
-            time: new Date().toLocaleString("en-GB"),
-          },
-          ...existingLogs.slice(0, 299),
-        ],
-      });
+      saveMasterState(
+        {
+          ...db.master_state,
+          auditLogs: [
+            {
+              user: "Jamal Asiri (32726) [ADMIN]",
+              action:
+                targetEmpId === "ALL_NON_ADMIN"
+                  ? "إنهاء جميع جلسات المستخدمين النشطة عن بُعد (عدا الأدمن)"
+                  : `إنهاء جلسة الموظف (${targetEmpId}) عن بُعد بواسطة الأدمن`,
+              time: new Date().toLocaleString("en-GB"),
+            },
+            ...existingLogs.slice(0, 299),
+          ],
+        },
+        { trustedAdmin: true }
+      );
     }
     return res.json({ success: true, delivered, sessions: listActiveSessions() });
   });
@@ -1100,18 +1583,19 @@ async function startServer() {
     }
   });
 
-  // Package 4: Lightweight Delta Patch Sync endpoint (<50ms partial state updates)
-  app.post("/api/worker/delta", (req, res) => {
+  // Package 4: Lightweight Delta Patch Sync endpoint (Authenticated + protected-key stripped)
+  app.post("/api/worker/delta", requireSession, (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
     const started = Date.now();
-    const { patch, actorEmpId } = req.body || {};
-    if (!patch || typeof patch !== "object") {
+    const { patch } = req.body || {};
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
       return res.status(400).json({ success: false, error: "Invalid delta patch" });
     }
     const db = readStoredDatabase();
     const current = (db.master_state || {}) as Record<string, unknown>;
-    const actor = String(actorEmpId || "").trim();
-    if (actor && actor !== DEFAULT_ADMIN_EMP_ID) {
-      const effective = resolveEffectiveUserAccess(current.accessGovernance, { emp_id: actor });
+    const actor = sess.empId;
+    if (!sess.isAdmin) {
+      const effective = resolveEffectiveUserAccess(current.accessGovernance, { emp_id: actor, role: sess.role });
       if (effective.maintenanceBlocked || effective.suspended || effective.globalReadOnly) {
         return res.status(403).json({
           success: false,
@@ -1124,7 +1608,7 @@ async function startServer() {
       }
     }
 
-    const sanitizedPatch: Record<string, unknown> = { ...(patch as Record<string, unknown>) };
+    const sanitizedPatch = stripAdminOnlyPatchKeys(patch as Record<string, unknown>, sess.isAdmin);
     if (Array.isArray(sanitizedPatch.handovers)) {
       sanitizedPatch.handovers = (sanitizedPatch.handovers as Array<Record<string, unknown>>).map((h) => ({
         ...h,
@@ -1132,10 +1616,13 @@ async function startServer() {
       }));
     }
 
-    const saved = saveMasterState({
-      ...current,
-      ...sanitizedPatch,
-    });
+    const saved = saveMasterState(
+      {
+        ...current,
+        ...sanitizedPatch,
+      },
+      { trustedAdmin: sess.isAdmin }
+    );
     const pushLatencyMs = Date.now() - started;
     if (!saved.unchanged) {
       broadcastSyncUpdate({
@@ -1229,20 +1716,25 @@ async function startServer() {
       const empId = String(body.emp_id || "").trim();
       if (!empId) return res.status(400).json({ success: false, error: "الرقم الوظيفي مطلوب." });
       if (empId === DEFAULT_ADMIN_EMP_ID) {
-        nextPasswords[DEFAULT_ADMIN_EMP_ID] = DEFAULT_ADMIN_PASSWORD;
-        auditMsg = `إعادة تعيين كلمة مرور الأدمن (32726) إلى كلمة المرور المعتمدة`;
-      } else {
-        extraFlags._explicitPasswordResetEmpId = empId;
-        delete nextPasswords[empId];
-        auditMsg = `إعادة تعيين كلمة مرور الموظف (${empId}) إلى رقمه الوظيفي بواسطة الأدمن`;
+        return res.status(400).json({
+          success: false,
+          error: "لا يتم إعادة تعيين كلمة مرور الأدمن إلى قيمة افتراضية. استخدم تغيير كلمة المرور أو الاسترداد الآمن.",
+        });
       }
+      extraFlags._explicitPasswordResetEmpId = empId;
+      delete nextPasswords[empId];
+      auditMsg = `إعادة تعيين كلمة مرور الموظف (${empId}) بواسطة الأدمن`;
     } else if (body.action === "set_password") {
       const empId = String(body.emp_id || "").trim();
       const customPassword = String(body.password || "").trim();
-      if (!empId || customPassword.length < 4) {
-        return res.status(400).json({ success: false, error: "الرقم الوظيفي وكلمة مرور (4 خانات فأكثر) مطلوبان." });
+      const minLen = empId === DEFAULT_ADMIN_EMP_ID ? 10 : 8;
+      if (!empId || customPassword.length < minLen) {
+        return res.status(400).json({
+          success: false,
+          error: `الرقم الوظيفي وكلمة مرور (${minLen} خانات فأكثر) مطلوبان.`,
+        });
       }
-      nextPasswords[empId] = customPassword;
+      nextPasswords[empId] = hashPassword(customPassword);
       auditMsg = `تعيين كلمة مرور مخصصة للموظف (${empId}) بواسطة الأدمن`;
     } else {
       const empId = String(body.emp_id || "").trim();
@@ -1267,14 +1759,17 @@ async function startServer() {
       ...existingLogs.slice(0, 299),
     ];
 
-    const saved = saveMasterState({
-      ...db.master_state,
-      ...extraFlags,
-      staff: nextStaff,
-      staffPasswords: nextPasswords,
-      deletedArchive: nextArchive,
-      auditLogs: nextLogs,
-    });
+    const saved = saveMasterState(
+      {
+        ...db.master_state,
+        ...extraFlags,
+        staff: nextStaff,
+        staffPasswords: nextPasswords,
+        deletedArchive: nextArchive,
+        auditLogs: nextLogs,
+      },
+      { trustedAdmin: true }
+    );
     broadcastSyncUpdate({
       versionHash: saved.versionHash || "",
       updatedAt: saved.updatedAt,
@@ -1301,7 +1796,18 @@ async function startServer() {
     try {
       createSnapshot("نسخة أمان تلقائية قبل الاستعادة من Google Drive", "System Safety Guard");
     } catch {}
-    const saved = saveMasterState(candidate as Record<string, unknown>);
+    const migrated = migratePlaintextPasswords(
+      candidate.staffPasswords && typeof candidate.staffPasswords === "object"
+        ? (candidate.staffPasswords as Record<string, unknown>)
+        : undefined
+    );
+    const saved = saveMasterState(
+      {
+        ...(candidate as Record<string, unknown>),
+        staffPasswords: migrated.next,
+      },
+      { trustedAdmin: true }
+    );
     broadcastSyncUpdate({
       versionHash: saved.versionHash || "",
       updatedAt: saved.updatedAt,
@@ -1315,10 +1821,19 @@ async function startServer() {
     });
   });
 
-  app.post("/api/worker", async (req, res) => {
+  app.post("/api/worker", requireSession, async (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
     const started = Date.now();
     const payload = req.body || {};
     if (payload.action === "ai_analyze") {
+      const aiLimit = authRateLimiter.checkRateLimit(`ai:${sess.empId}`, 30, 10 * 60 * 1000);
+      if (!aiLimit.allowed) {
+        return res.status(429).json({
+          error: "AI rate limit exceeded",
+          retryAfterSec: aiLimit.retryAfterSec,
+          reply: "تم تجاوز الحد المؤقت لطلبات الذكاء الاصطناعي. يرجى المحاولة بعد قليل.",
+        });
+      }
       try {
         const result = await runTechnoLabGemini(payload);
         return res.json(result);
@@ -1333,16 +1848,13 @@ async function startServer() {
 
     if (payload && Array.isArray(payload.staff)) {
       const existingDb = readStoredDatabase();
-      const actorEmp = String(
-        req.headers["x-actor-emp-id"] ||
-          (payload.activeUser && typeof payload.activeUser === "object"
-            ? (payload.activeUser as Record<string, unknown>).emp_id
-            : "") ||
-          ""
-      ).trim();
+      const actorEmp = sess.empId;
 
-      if (existingDb.master_state && actorEmp && actorEmp !== DEFAULT_ADMIN_EMP_ID) {
-        const eff = resolveEffectiveUserAccess(existingDb.master_state.accessGovernance, { emp_id: actorEmp });
+      if (existingDb.master_state && !sess.isAdmin) {
+        const eff = resolveEffectiveUserAccess(existingDb.master_state.accessGovernance, {
+          emp_id: actorEmp,
+          role: sess.role,
+        });
         if (eff.maintenanceBlocked || eff.suspended || eff.globalReadOnly) {
           return res.status(403).json({
             success: false,
@@ -1355,19 +1867,16 @@ async function startServer() {
         }
       }
 
-      // Preserve server-authoritative accessGovernance unless modified by Primary Admin (32726)
-      if (existingDb.master_state?.accessGovernance && actorEmp !== DEFAULT_ADMIN_EMP_ID) {
-        payload.accessGovernance = existingDb.master_state.accessGovernance;
-      }
       // Sanitize handover photos cleanly before persisting
-      if (Array.isArray(payload.handovers)) {
-        payload.handovers = (payload.handovers as Array<Record<string, unknown>>).map((h) => ({
+      const safePayload = stripAdminOnlyPatchKeys(payload as Record<string, unknown>, sess.isAdmin);
+      if (Array.isArray(safePayload.handovers)) {
+        safePayload.handovers = (safePayload.handovers as Array<Record<string, unknown>>).map((h) => ({
           ...h,
           photos: sanitizeHandoverPhotos(h.photos),
         }));
       }
 
-      const saved = saveMasterState(payload);
+      const saved = saveMasterState(safePayload, { trustedAdmin: false });
       const pushLatencyMs = Date.now() - started;
       if (!saved.unchanged) {
         broadcastSyncUpdate({
@@ -1379,12 +1888,18 @@ async function startServer() {
       }
       if (!saved.unchanged && process.env.WHATSAPP_NOTIFY_ON_SYNC === "true") {
         // Optional background sync WhatsApp notification (disabled by default to avoid noise)
-        void sendWhatsAppNotification(
-          "SYSTEM",
-          "تحديث شامل في النظام (System Sync)",
-          `تم حفظ وتحديث قاعدة بيانات المختبر بنجاح.\nالجداول المتزامنة: ${Object.keys(saved.tables).join(", ")}`,
-          payload.waTargetPhone || payload.jamalPhone || process.env.WHATSAPP_TARGET_PHONE || "966505610803"
-        ).catch(() => {});
+        const targetPhone =
+          typeof existingDb.master_state?.waTargetPhone === "string"
+            ? existingDb.master_state.waTargetPhone
+            : process.env.WHATSAPP_TARGET_PHONE || "";
+        if (targetPhone) {
+          void sendWhatsAppNotification(
+            "SYSTEM",
+            "تحديث شامل في النظام (System Sync)",
+            `تم حفظ وتحديث قاعدة بيانات المختبر بنجاح.\nالجداول المتزامنة: ${Object.keys(saved.tables).join(", ")}`,
+            targetPhone
+          ).catch(() => {});
+        }
       }
       return res.json({
         success: true,
@@ -1399,8 +1914,16 @@ async function startServer() {
     }
 
     if (payload && payload.action === "send_whatsapp_alert") {
+      const waLimit = authRateLimiter.checkRateLimit(`wa:${sess.empId}`, 20, 10 * 60 * 1000);
+      if (!waLimit.allowed) {
+        return res.status(429).json({
+          success: false,
+          retryAfterSec: waLimit.retryAfterSec,
+          error: "تم تجاوز الحد المؤقت لإرسال تنبيهات واتساب.",
+        });
+      }
       const phoneList: string[] = Array.isArray(payload.recipients) && payload.recipients.length > 0
-        ? Array.from(new Set(payload.recipients.map((p: unknown) => String(p || "").trim()).filter(Boolean)))
+        ? Array.from(new Set(payload.recipients.slice(0, 10).map((p: unknown) => String(p || "").trim()).filter(Boolean)))
         : [String(payload.phone || process.env.WHATSAPP_TARGET_PHONE || "966505610803")];
       const logs = [];
       for (const targetPhone of phoneList) {
@@ -1425,13 +1948,30 @@ async function startServer() {
     return res.json({ success: true, saved: false, version: "v3.5 Pro + AI Autopilot" });
   });
 
-  app.post("/api/inventory/sync-queue", async (req, res) => {
+  app.post("/api/inventory/sync-queue", requireSession, async (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
     const { items } = req.body || {};
     if (!Array.isArray(items)) {
       return res.status(400).json({ error: "Invalid items array" });
     }
     const currentDb = readStoredDatabase();
     const currentMaster = currentDb.master_state || {};
+    if (!sess.isAdmin) {
+      const eff = resolveEffectiveUserAccess(currentMaster.accessGovernance, {
+        emp_id: sess.empId,
+        role: sess.role,
+      });
+      if (eff.maintenanceBlocked || eff.suspended || eff.globalReadOnly) {
+        return res.status(403).json({
+          success: false,
+          error: eff.maintenanceBlocked
+            ? eff.maintenanceMessage
+            : eff.suspended
+              ? "حسابك موقوف مؤقتاً بواسطة الأدمن."
+              : eff.globalReadOnlyReason,
+        });
+      }
+    }
     let inventory = Array.isArray(currentMaster.inventory) ? [...(currentMaster.inventory as Array<any>)] : [];
 
     for (const action of items) {
@@ -1474,7 +2014,7 @@ async function startServer() {
     }
 
     const nextMaster = { ...currentMaster, inventory };
-    const saved = saveMasterState(nextMaster);
+    const saved = saveMasterState(nextMaster, { trustedAdmin: false });
     if (!saved.unchanged) {
       broadcastSyncUpdate({
         versionHash: saved.versionHash || "",
@@ -1502,13 +2042,13 @@ async function startServer() {
     return savedPhone || process.env.WHATSAPP_TARGET_PHONE || "966505610803";
   };
 
-  app.get("/api/whatsapp/status", (_req, res) => {
+  app.get("/api/whatsapp/status", requireSession, (_req, res) => {
     return res.json({
       gateway: getWhatsAppGatewayStatus(process.env, resolveConfiguredTargetPhone()),
     });
   });
 
-  app.get("/api/whatsapp/logs", (_req, res) => {
+  app.get("/api/whatsapp/logs", requireJamalAdmin, (_req, res) => {
     const logs = getWhatsAppLogs();
     return res.json({
       logs,
@@ -1516,13 +2056,15 @@ async function startServer() {
     });
   });
 
-  app.post("/api/whatsapp/target-phone", (req, res) => {
+  app.post("/api/whatsapp/target-phone", requireJamalAdmin, (req, res) => {
     const rawPhone = String(req.body?.phone || "").trim();
     const normalized = getWhatsAppGatewayStatus(process.env, rawPhone).targetPhone;
     const db = readStoredDatabase();
     if (db.master_state && typeof db.master_state === "object") {
-      (db.master_state as Record<string, unknown>).waTargetPhone = normalized;
-      saveMasterState(db.master_state as Record<string, unknown>);
+      saveMasterState(
+        { ...(db.master_state as Record<string, unknown>), waTargetPhone: normalized },
+        { trustedAdmin: true }
+      );
     }
     return res.json({
       success: true,
@@ -1531,10 +2073,19 @@ async function startServer() {
     });
   });
 
-  app.post("/api/whatsapp/send", async (req, res) => {
+  app.post("/api/whatsapp/send", requireSession, async (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    const waLimit = authRateLimiter.checkRateLimit(`wa:${sess.empId}`, 20, 10 * 60 * 1000);
+    if (!waLimit.allowed) {
+      return res.status(429).json({
+        success: false,
+        retryAfterSec: waLimit.retryAfterSec,
+        error: "تم تجاوز الحد المؤقت لإرسال تنبيهات واتساب.",
+      });
+    }
     const { category, title, message, phone, recipients } = req.body || {};
     const phoneList: string[] = Array.isArray(recipients) && recipients.length > 0
-      ? Array.from(new Set(recipients.map((p: unknown) => String(p || "").trim()).filter(Boolean)))
+      ? Array.from(new Set(recipients.slice(0, 10).map((p: unknown) => String(p || "").trim()).filter(Boolean)))
       : [resolveConfiguredTargetPhone(phone)];
     const logs = [];
     for (const targetPhone of phoneList) {
@@ -1557,7 +2108,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/whatsapp/retry/:id", async (req, res) => {
+  app.post("/api/whatsapp/retry/:id", requireJamalAdmin, async (req, res) => {
     const log = await retryWhatsAppNotification(req.params.id);
     if (!log) {
       return res.status(404).json({ success: false, error: "Log entry not found" });
@@ -1570,7 +2121,16 @@ async function startServer() {
     });
   });
 
-  app.post("/api/email/dispatch", async (req, res) => {
+  app.post("/api/email/dispatch", requireSession, async (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    const emailLimit = authRateLimiter.checkRateLimit(`email:${sess.empId}`, 20, 10 * 60 * 1000);
+    if (!emailLimit.allowed) {
+      return res.status(429).json({
+        success: false,
+        retryAfterSec: emailLimit.retryAfterSec,
+        error: "تم تجاوز الحد المؤقت لإرسال رسائل البريد.",
+      });
+    }
     try {
       const payload = req.body || {};
       const result = dispatchLabEmailNotification(payload);
@@ -1580,17 +2140,26 @@ async function startServer() {
     }
   });
 
-  app.get("/api/email/logs", (_req, res) => {
+  app.get("/api/email/logs", requireJamalAdmin, (_req, res) => {
     const logs = getEmailDispatchLogs();
     return res.json({ success: true, logs });
   });
 
   // 1b. Multi-Turn Role-Based Gemini Chatbot (/api/chat)
-  app.post("/api/chat", async (req, res) => {
+  app.post("/api/chat", requireSession, async (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    const aiLimit = authRateLimiter.checkRateLimit(`chat:${sess.empId}`, 30, 10 * 60 * 1000);
+    if (!aiLimit.allowed) {
+      return res.status(429).json({
+        error: "AI rate limit exceeded",
+        retryAfterSec: aiLimit.retryAfterSec,
+        reply: "تم تجاوز الحد المؤقت لطلبات المساعد الذكي. يرجى المحاولة بعد قليل.",
+      });
+    }
     const body = req.body || {};
     let liveContext = typeof body.liveContext === "string" ? body.liveContext : "";
 
-    if (!liveContext && body.chatRole === "devops") {
+    if (!liveContext && body.chatRole === "devops" && sess.isAdmin) {
       try {
         const [cf, domain] = await Promise.all([
           getCloudflareStatus(),
@@ -1630,7 +2199,7 @@ async function startServer() {
   });
 
   // Expose D1 relational table summary for DevOps / Quality verification
-  app.get("/api/worker/tables", (_req, res) => {
+  app.get("/api/worker/tables", requireSession, (_req, res) => {
     const db = readStoredDatabase();
     return res.json({
       updatedAt: db.updatedAt || null,
@@ -1647,15 +2216,15 @@ async function startServer() {
     });
   });
 
-  // 2. GitHub Popup OAuth & Repository Routes
-  app.get("/api/auth/github/url", getGithubAuthUrlHandler);
+  // 2. GitHub Popup OAuth & Repository Routes (Admin-only except OAuth callback)
+  app.get("/api/auth/github/url", requireJamalAdmin, getGithubAuthUrlHandler);
   app.get(["/auth/callback", "/auth/callback/"], githubCallbackHandler);
-  app.get("/api/github/status", getGithubStatusHandler);
-  app.get("/api/github/repo/:owner/:repo", getGithubRepoDetailsHandler);
-  app.post("/api/github/logout", logoutGithubHandler);
+  app.get("/api/github/status", requireJamalAdmin, getGithubStatusHandler);
+  app.get("/api/github/repo/:owner/:repo", requireJamalAdmin, getGithubRepoDetailsHandler);
+  app.post("/api/github/logout", requireJamalAdmin, logoutGithubHandler);
 
-  // 3. Live Domain DNS & SSL/TLS Verification + Cloudflare Zone/Pages API
-  app.get("/api/domain/verify", async (req, res) => {
+  // 3. Live Domain DNS & SSL/TLS Verification + Cloudflare Zone/Pages API (Admin-only)
+  app.get("/api/domain/verify", requireJamalAdmin, async (req, res) => {
     const domain = typeof req.query.domain === "string" ? req.query.domain : "technolabs.online";
     try {
       const result = await verifyTechnolabsDomain(domain);
@@ -1668,49 +2237,49 @@ async function startServer() {
     }
   });
 
-  app.get("/api/cloudflare/status", async (req, res) => {
+  app.get("/api/cloudflare/status", requireJamalAdmin, async (req, res) => {
     const project = typeof req.query.project === "string" ? req.query.project : undefined;
     const status = await getCloudflareStatus(project);
     return res.json(status);
   });
 
-  app.post("/api/cloudflare/configure", async (req, res) => {
+  app.post("/api/cloudflare/configure", requireJamalAdmin, async (req, res) => {
     const projectName =
       typeof req.body?.projectName === "string" ? req.body.projectName : undefined;
     const result = await enforceCloudflareStrictSslAndDomain(projectName);
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.post("/api/cloudflare/cleanup-dns", async (_req, res) => {
+  app.post("/api/cloudflare/cleanup-dns", requireJamalAdmin, async (_req, res) => {
     const result = await cleanupPlaceholderDnsRecords();
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.delete("/api/cloudflare/dns/:recordId", async (req, res) => {
+  app.delete("/api/cloudflare/dns/:recordId", requireJamalAdmin, async (req, res) => {
     const result = await deleteCloudflareDnsRecord(req.params.recordId);
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.post("/api/cloudflare/provision-storage", async (req, res) => {
+  app.post("/api/cloudflare/provision-storage", requireJamalAdmin, async (req, res) => {
     const projectName =
       typeof req.body?.projectName === "string" ? req.body.projectName : undefined;
     const result = await provisionCloudflareStorageAndBindings(projectName);
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.post("/api/cloudflare/deploy", async (req, res) => {
+  app.post("/api/cloudflare/deploy", requireJamalAdmin, async (req, res) => {
     const projectName =
       typeof req.body?.projectName === "string" ? req.body.projectName : undefined;
     const result = await deployDistToCloudflarePages(projectName);
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.post("/api/cloudflare/activation-check", async (_req, res) => {
+  app.post("/api/cloudflare/activation-check", requireJamalAdmin, async (_req, res) => {
     const result = await triggerCloudflareActivationCheck();
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.get("/api/cloudflare/zones-audit", async (req, res) => {
+  app.get("/api/cloudflare/zones-audit", requireJamalAdmin, async (req, res) => {
     const domain =
       typeof req.query.domain === "string" && req.query.domain.trim()
         ? req.query.domain.trim()
@@ -1719,7 +2288,7 @@ async function startServer() {
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.get("/api/cloudflare/ssl-diagnostic", async (req, res) => {
+  app.get("/api/cloudflare/ssl-diagnostic", requireJamalAdmin, async (req, res) => {
     const domain =
       typeof req.query.domain === "string" && req.query.domain.trim()
         ? req.query.domain.trim()
@@ -1728,7 +2297,7 @@ async function startServer() {
     return res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.post("/api/cloudflare/ssl-enforce", async (req, res) => {
+  app.post("/api/cloudflare/ssl-enforce", requireJamalAdmin, async (req, res) => {
     const domain =
       typeof req.body?.domain === "string" && req.body.domain.trim()
         ? req.body.domain.trim()
@@ -1756,7 +2325,7 @@ async function startServer() {
     });
   });
 
-  app.get("/api/devops/artifacts", (_req, res) => {
+  app.get("/api/devops/artifacts", requireJamalAdmin, (_req, res) => {
     const readSafe = (relPath: string) => {
       try {
         return fs.readFileSync(path.resolve(__dirname, relPath), "utf8");
@@ -1848,7 +2417,7 @@ async function startServer() {
     });
   });
 
-  app.get("/api/devops/export-manifest", (req, res) => {
+  app.get("/api/devops/export-manifest", requireJamalAdmin, (req, res) => {
     try {
       const origin = `${req.protocol}://${req.get("host") || "technolabs.online"}`;
       const { summary } = buildCleanProjectZip(__dirname, {
@@ -1875,7 +2444,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/devops/export-zip", (req, res) => {
+  app.get("/api/devops/export-zip", requireJamalAdmin, (req, res) => {
     try {
       const origin = `${req.protocol}://${req.get("host") || "technolabs.online"}`;
       const { zipBuffer, summary } = buildCleanProjectZip(__dirname, {
@@ -1936,7 +2505,7 @@ async function startServer() {
       ? path.resolve(__dirname, "dist", "technolabs")
       : path.resolve(__dirname, "public", "technolabs");
     const fullPath = path.resolve(baseDir, asset);
-    if (!fullPath.startsWith(baseDir) || !fs.existsSync(fullPath)) {
+    if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
       return next();
     }
     res.setHeader(

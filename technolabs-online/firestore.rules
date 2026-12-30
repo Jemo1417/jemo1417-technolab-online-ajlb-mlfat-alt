@@ -94,7 +94,7 @@ service cloud.firestore {
         && data.workspaceApp is string && data.workspaceApp in ['sheets', 'docs', 'slides', 'forms', 'drive', 'calendar', 'tasks']
         && data.resourceId is string && data.resourceId.size() >= 1 && data.resourceId.size() <= 256 && data.resourceId.matches('^[a-zA-Z0-9_\\-\\.]+$')
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
-        && data.url is string && data.url.size() >= 8 && data.url.size() <= 512 && data.url.matches('^https://[a-zA-Z0-9\\-\\.]+\\.google\\.com/.*$')
+        && data.url is string && data.url.size() >= 8 && data.url.size() <= 512 && data.url.matches('^https://(docs|drive|sheets|slides|forms|calendar|tasks|mail)\\.google\\.com/.*$')
         && data.notes is string && data.notes.size() <= 300
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -182,7 +182,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'status', 'pinned', 'updatedAt']))
         );
 
-      allow delete: if isVerifiedUser() && isValidId(noteId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && isValidId(noteId) && ((existing().ownerId == request.auth.uid && existing().status != 'archived') || isAdmin());
     }
 
     // -------------------------------------------------------------------------

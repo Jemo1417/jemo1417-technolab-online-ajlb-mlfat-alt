@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { getSessionAuthHeaders } from "../lib/authHeaders";
 import {
   Archive,
   Calendar,
@@ -470,7 +471,10 @@ function GoogleWorkspaceHubInner() {
             // fallback empty
           }
           try {
-            const res = await fetch("/api/worker", { cache: "no-store" });
+            const res = await fetch("/api/worker", {
+              cache: "no-store",
+              headers: getSessionAuthHeaders(),
+            });
             if (res.ok) {
               const data = (await res.json()) as Record<string, unknown>;
               if (data && !data.empty) masterState = data;

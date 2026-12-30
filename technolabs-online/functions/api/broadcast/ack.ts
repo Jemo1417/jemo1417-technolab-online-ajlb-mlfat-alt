@@ -1,25 +1,33 @@
 import {
-  EDGE_CORS_HEADERS,
+  buildCorsHeaders,
   jsonResponse,
   normalizeGovernanceEdge,
   readMasterStateEdge,
+  verifySessionEdge,
   writeMasterStateEdge,
   type EdgeEnv,
 } from "../_governance";
 
-export const onRequestOptions = async () => new Response(null, { headers: EDGE_CORS_HEADERS });
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "POST, OPTIONS") });
 
 export const onRequestPost = async (context: { request: Request; env: EdgeEnv }) => {
+  const { request, env } = context;
+  const session = await verifySessionEdge(env, request);
+  if (!session.valid || !session.empId) {
+    return jsonResponse({ success: false, error: "يجب تسجيل الدخول أولاً." }, 401, request);
+  }
   try {
-    const body = (await context.request.json()) as Record<string, unknown>;
-    const empId = String(body.emp_id || "").trim();
-    const name = String(body.name || empId).trim();
-    if (!empId) return jsonResponse({ success: false, error: "emp_id is required" }, 400);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const empId = session.empId;
+    const master = await readMasterStateEdge(env);
+    const staffList = Array.isArray(master.staff) ? (master.staff as Array<Record<string, unknown>>) : [];
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+    const name = String(matched?.name || body.name || empId).trim().slice(0, 80);
 
-    const master = await readMasterStateEdge(context.env);
     const gov = normalizeGovernanceEdge(master.accessGovernance);
     if (!gov.broadcast) {
-      return jsonResponse({ success: true, acknowledged: false });
+      return jsonResponse({ success: true, acknowledged: false }, 200, request);
     }
 
     const acks = Array.isArray(gov.broadcast.acknowledgedBy)
@@ -28,11 +36,15 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
     if (!acks.some((a) => String(a.emp_id || "") === empId)) {
       acks.push({ emp_id: empId, name, acknowledgedAt: new Date().toLocaleString("en-GB") });
       gov.broadcast.acknowledgedBy = acks;
-      await writeMasterStateEdge(context.env, { ...master, accessGovernance: gov });
+      await writeMasterStateEdge(env, { ...master, accessGovernance: gov });
     }
 
-    return jsonResponse({ success: true, acknowledged: true, broadcast: gov.broadcast });
+    return jsonResponse({ success: true, acknowledged: true, broadcast: gov.broadcast }, 200, request);
   } catch (err) {
-    return jsonResponse({ success: false, error: err instanceof Error ? err.message : "Ack failed" }, 500);
+    return jsonResponse(
+      { success: false, error: err instanceof Error ? err.message : "Ack failed" },
+      500,
+      request
+    );
   }
 };

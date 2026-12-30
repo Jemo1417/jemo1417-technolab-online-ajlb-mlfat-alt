@@ -1,0 +1,343 @@
+import crypto from "node:crypto";
+
+export const HASH_PREFIX = "pbkdf2$100000$";
+export const PBKDF2_ITERATIONS = 100_000;
+export const PBKDF2_KEYLEN = 32;
+export const PBKDF2_DIGEST = "sha256";
+
+export const ADMIN_ONLY_STATE_KEYS = new Set<string>([
+  "staffPasswords",
+  "_explicitPasswordResetEmpId",
+  "_explicitClearArchive",
+  "accessGovernance",
+  "adminControls",
+  "deletedArchive",
+  "adminPhone",
+  "labPhone",
+  "waTargetPhone",
+  "waLabPhone",
+]);
+
+const VALID_EMP_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+const DEFAULT_ADMIN_EMP_ID = "32726";
+
+let cachedDevSessionSecret = "";
+
+export function isPasswordHash(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return /^pbkdf2\$\d+\$[0-9a-f]{16,}\$[0-9a-f]{32,}$/i.test(value.trim());
+}
+
+export function hashPassword(plain: string): string {
+  const clean = String(plain || "");
+  if (!clean) {
+    throw new Error("Password cannot be empty.");
+  }
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto
+    .pbkdf2Sync(clean, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST)
+    .toString("hex");
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${salt}$${derived}`;
+}
+
+export function timingSafeSha256Equal(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(String(a), "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(String(b), "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+export function verifyPasswordHash(
+  candidate: string,
+  stored: string
+): { valid: boolean; needsRehash: boolean } {
+  const cleanCandidate = String(candidate || "").trim();
+  const cleanStored = String(stored || "").trim();
+  if (!cleanCandidate || !cleanStored) {
+    return { valid: false, needsRehash: false };
+  }
+
+  if (cleanStored.startsWith("pbkdf2$")) {
+    const parts = cleanStored.split("$");
+    if (parts.length !== 4) {
+      return { valid: false, needsRehash: false };
+    }
+    const iterations = Number(parts[1]);
+    const salt = parts[2];
+    const expectedHex = parts[3];
+    if (
+      !Number.isInteger(iterations) ||
+      iterations < 10_000 ||
+      iterations > 1_000_000 ||
+      !/^[0-9a-f]+$/i.test(salt) ||
+      !/^[0-9a-f]+$/i.test(expectedHex)
+    ) {
+      return { valid: false, needsRehash: false };
+    }
+    try {
+      const expectedBuf = Buffer.from(expectedHex, "hex");
+      const actualBuf = crypto.pbkdf2Sync(
+        cleanCandidate,
+        salt,
+        iterations,
+        expectedBuf.length,
+        PBKDF2_DIGEST
+      );
+      if (actualBuf.length !== expectedBuf.length) {
+        return { valid: false, needsRehash: false };
+      }
+      const valid = crypto.timingSafeEqual(actualBuf, expectedBuf);
+      return { valid, needsRehash: valid && iterations < PBKDF2_ITERATIONS };
+    } catch {
+      return { valid: false, needsRehash: false };
+    }
+  }
+
+  // Legacy plaintext upgrade path (constant-time SHA-256 digest comparison, zero length leak)
+  const valid = timingSafeSha256Equal(cleanCandidate, cleanStored);
+  return { valid, needsRehash: valid };
+}
+
+export function resolveSessionSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.ADMIN_SESSION_SECRET?.trim() || env.SESSION_SECRET?.trim() || "";
+  if (configured.length >= 16) {
+    return configured;
+  }
+  if (env.NODE_ENV === "production") {
+    console.error(
+      "[SECURITY] ADMIN_SESSION_SECRET is missing or shorter than 16 characters in production."
+    );
+    throw new Error("ADMIN_SESSION_SECRET must be configured in production.");
+  }
+  if (!cachedDevSessionSecret) {
+    cachedDevSessionSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return cachedDevSessionSecret;
+}
+
+export function createUserSessionToken(
+  empId: string,
+  role: string,
+  secret: string,
+  nowMs: number = Date.now(),
+  ttlMs: number = 12 * 60 * 60 * 1000
+): string {
+  const cleanEmp = String(empId || "").trim();
+  const cleanRole = String(role || "staff").trim().toLowerCase().replace(/[^a-z_]/g, "") || "staff";
+  const exp = nowMs + ttlMs;
+  const payload = `${cleanEmp}.${cleanRole}.${exp}`;
+  const sig = crypto.createHmac("sha256", secret).update(payload).digest("hex");
+  return `${payload}.${sig}`;
+}
+
+export interface VerifiedUserSession {
+  valid: boolean;
+  empId?: string;
+  role?: string;
+  isAdmin?: boolean;
+}
+
+export function verifyUserSessionToken(
+  token: string | undefined | null,
+  secret: string,
+  nowMs: number = Date.now()
+): VerifiedUserSession {
+  if (!token || typeof token !== "string" || !secret) {
+    return { valid: false };
+  }
+  const parts = token.trim().split(".");
+
+  // 4-part unified token: empId.role.exp.sig
+  if (parts.length === 4) {
+    const [empId, role, expStr, providedSig] = parts;
+    if (!VALID_EMP_ID_RE.test(empId)) return { valid: false };
+    if (!/^[a-z_]{1,24}$/.test(role)) return { valid: false };
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || exp < nowMs) return { valid: false };
+    const expectedSig = crypto
+      .createHmac("sha256", secret)
+      .update(`${empId}.${role}.${expStr}`)
+      .digest("hex");
+    if (!timingSafeSha256Equal(providedSig, expectedSig)) {
+      return { valid: false };
+    }
+    const isAdmin = empId === DEFAULT_ADMIN_EMP_ID && role === "admin";
+    return { valid: true, empId, role, isAdmin };
+  }
+
+  // 3-part legacy admin token: 32726.exp.sig
+  if (parts.length === 3) {
+    const [empId, expStr, providedSig] = parts;
+    if (empId !== DEFAULT_ADMIN_EMP_ID) return { valid: false };
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || exp < nowMs) return { valid: false };
+    const expectedSig = crypto
+      .createHmac("sha256", secret)
+      .update(`${empId}.${expStr}`)
+      .digest("hex");
+    if (!timingSafeSha256Equal(providedSig, expectedSig)) {
+      return { valid: false };
+    }
+    return { valid: true, empId, role: "admin", isAdmin: true };
+  }
+
+  return { valid: false };
+}
+
+interface FailureRecord {
+  failures: number[];
+  lockedUntilMs: number;
+}
+
+export class AuthRateLimiter {
+  private failureMap = new Map<string, FailureRecord>();
+  private hitMap = new Map<string, number[]>();
+
+  isLocked(key: string, nowMs: number = Date.now()): { locked: boolean; retryAfterSec?: number } {
+    const rec = this.failureMap.get(key);
+    if (!rec) return { locked: false };
+    if (rec.lockedUntilMs > nowMs) {
+      return {
+        locked: true,
+        retryAfterSec: Math.ceil((rec.lockedUntilMs - nowMs) / 1000),
+      };
+    }
+    if (rec.lockedUntilMs > 0 && rec.lockedUntilMs <= nowMs) {
+      this.failureMap.delete(key);
+    }
+    return { locked: false };
+  }
+
+  checkAndRecordFailure(
+    key: string,
+    maxAttempts: number = 5,
+    windowMs: number = 15 * 60 * 1000,
+    nowMs: number = Date.now()
+  ): { locked: boolean; remaining: number; retryAfterSec?: number } {
+    const currentLock = this.isLocked(key, nowMs);
+    if (currentLock.locked) {
+      return { locked: true, remaining: 0, retryAfterSec: currentLock.retryAfterSec };
+    }
+    const cutoff = nowMs - windowMs;
+    const existing = this.failureMap.get(key);
+    const failures = (existing?.failures || []).filter((ts) => ts > cutoff);
+    failures.push(nowMs);
+    if (failures.length >= maxAttempts) {
+      this.failureMap.set(key, {
+        failures: [],
+        lockedUntilMs: nowMs + windowMs,
+      });
+      return {
+        locked: true,
+        remaining: 0,
+        retryAfterSec: Math.ceil(windowMs / 1000),
+      };
+    }
+    this.failureMap.set(key, { failures, lockedUntilMs: 0 });
+    return { locked: false, remaining: maxAttempts - failures.length };
+  }
+
+  clearKey(key: string): void {
+    this.failureMap.delete(key);
+  }
+
+  checkRateLimit(
+    key: string,
+    maxHits: number,
+    windowMs: number,
+    nowMs: number = Date.now()
+  ): { allowed: boolean; retryAfterSec?: number } {
+    const cutoff = nowMs - windowMs;
+    const timestamps = (this.hitMap.get(key) || []).filter((ts) => ts > cutoff);
+    if (timestamps.length >= maxHits) {
+      const oldest = timestamps[0];
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
+      this.hitMap.set(key, timestamps);
+      return { allowed: false, retryAfterSec };
+    }
+    timestamps.push(nowMs);
+    this.hitMap.set(key, timestamps);
+    if (this.hitMap.size > 5000) {
+      for (const [k, vals] of this.hitMap.entries()) {
+        const fresh = vals.filter((ts) => ts > cutoff);
+        if (fresh.length === 0) this.hitMap.delete(k);
+        else this.hitMap.set(k, fresh);
+      }
+    }
+    return { allowed: true };
+  }
+
+  reset(): void {
+    this.failureMap.clear();
+    this.hitMap.clear();
+  }
+}
+
+export function sanitizeMasterStateForClient(
+  masterState: Record<string, unknown> | null,
+  isAdmin: boolean
+): Record<string, unknown> | null {
+  if (!masterState || typeof masterState !== "object") return masterState;
+  const copy: Record<string, unknown> = { ...masterState };
+  delete copy.staffPasswords;
+  delete copy._explicitPasswordResetEmpId;
+  delete copy._explicitClearArchive;
+
+  if (!isAdmin) {
+    delete copy.deletedArchive;
+  } else if (Array.isArray(copy.deletedArchive)) {
+    copy.deletedArchive = (copy.deletedArchive as Array<Record<string, unknown>>).map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const cleanEntry: Record<string, unknown> = { ...entry };
+      if (cleanEntry.data && typeof cleanEntry.data === "object") {
+        const cleanData: Record<string, unknown> = { ...(cleanEntry.data as Record<string, unknown>) };
+        delete cleanData._savedPassword;
+        cleanEntry.data = cleanData;
+      }
+      return cleanEntry;
+    });
+  }
+  return copy;
+}
+
+export function stripAdminOnlyPatchKeys(
+  patch: Record<string, unknown>,
+  isAdmin: boolean
+): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (
+      key === "staffPasswords" ||
+      key === "_explicitPasswordResetEmpId" ||
+      key === "_explicitClearArchive"
+    ) {
+      continue;
+    }
+    if (!isAdmin && (ADMIN_ONLY_STATE_KEYS.has(key) || key === "staff")) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean;
+}
+
+export function migratePlaintextPasswords(
+  passwords: Record<string, unknown> | undefined
+): { next: Record<string, string>; migrated: boolean } {
+  const next: Record<string, string> = {};
+  let migrated = false;
+  if (!passwords || typeof passwords !== "object") {
+    return { next, migrated };
+  }
+  for (const [empId, val] of Object.entries(passwords)) {
+    if (typeof val !== "string" || !val.trim()) continue;
+    const trimmed = val.trim();
+    if (isPasswordHash(trimmed)) {
+      next[empId] = trimmed;
+    } else {
+      next[empId] = hashPassword(trimmed);
+      migrated = true;
+    }
+  }
+  return { next, migrated };
+}

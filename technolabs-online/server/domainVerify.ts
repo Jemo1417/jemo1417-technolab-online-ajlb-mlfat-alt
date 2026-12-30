@@ -235,14 +235,14 @@ function probeTls(hostname: string): Promise<HostProbeResult["tls"]> {
             typeof cert?.subject === "object" ? pickStr(cert.subject.CN) : null;
           socket.end();
           resolve({
-            valid: Boolean(cert && (authorized || (daysRemaining !== null && daysRemaining > 0))),
+            valid: Boolean(cert && authorized && (daysRemaining === null || daysRemaining > 0)),
             protocol,
             issuer,
             subject,
             validFrom,
             validTo,
             daysRemaining,
-            error: null,
+            error: authorized ? null : socket.authorizationError ? String(socket.authorizationError) : "Certificate not trusted",
           });
         } catch (err) {
           socket.destroy();

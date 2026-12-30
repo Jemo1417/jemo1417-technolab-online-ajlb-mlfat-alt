@@ -22,6 +22,7 @@ import {
   deriveSslIndicatorState,
   type IndicatorTone,
 } from "../lib/devopsStatus";
+import { getAdminAuthHeaders } from "../lib/authHeaders";
 import {
   buildDeploymentBlueprint,
   isTrustedOAuthOrigin,
@@ -252,7 +253,9 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     setDomainLoading(true);
     setDomainError(null);
     try {
-      const res = await fetch(`/api/domain/verify?domain=${encodeURIComponent(targetDomain)}`);
+      const res = await fetch(`/api/domain/verify?domain=${encodeURIComponent(targetDomain)}`, {
+        headers: getAdminAuthHeaders(),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to verify domain");
       setDomainData(data);
@@ -266,10 +269,12 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
   const loadGithubAndCloudflare = useCallback(async () => {
     try {
       const [ghRes, cfRes, artRes, tblRes] = await Promise.all([
-        fetch("/api/github/status"),
-        fetch(`/api/cloudflare/status?project=${encodeURIComponent(pagesProjectName)}`),
-        fetch("/api/devops/artifacts"),
-        fetch("/api/worker/tables"),
+        fetch("/api/github/status", { headers: getAdminAuthHeaders() }),
+        fetch(`/api/cloudflare/status?project=${encodeURIComponent(pagesProjectName)}`, {
+          headers: getAdminAuthHeaders(),
+        }),
+        fetch("/api/devops/artifacts", { headers: getAdminAuthHeaders() }),
+        fetch("/api/worker/tables", { headers: getAdminAuthHeaders() }),
       ]);
       if (ghRes.ok) {
         const gh = (await ghRes.json()) as GithubStatusResponse;
@@ -299,7 +304,8 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     setSslEnforceError(null);
     try {
       const res = await fetch(
-        `/api/cloudflare/ssl-diagnostic?domain=${encodeURIComponent(targetDomain)}`
+        `/api/cloudflare/ssl-diagnostic?domain=${encodeURIComponent(targetDomain)}`,
+        { headers: getAdminAuthHeaders() }
       );
       const data = (await res.json()) as CloudflareSslDiagnosticResponse;
       setSslDiagnostic(data);
@@ -339,7 +345,9 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     }
     const [owner, repo] = selectedRepo.split("/");
     if (!owner || !repo) return;
-    fetch(`/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`)
+    fetch(`/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
+      headers: getAdminAuthHeaders(),
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setRepoDetail(d))
       .catch(() => setRepoDetail(null));
@@ -348,7 +356,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
   const handleConnectGithub = async () => {
     setOauthNotice(null);
     try {
-      const res = await fetch("/api/auth/github/url");
+      const res = await fetch("/api/auth/github/url", { headers: getAdminAuthHeaders() });
       const data = await res.json();
       if (!res.ok || !data.url) {
         setOauthNotice(
@@ -366,7 +374,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
   };
 
   const handleLogoutGithub = async () => {
-    await fetch("/api/github/logout", { method: "POST" });
+    await fetch("/api/github/logout", { method: "POST", headers: getAdminAuthHeaders() });
     setRepoDetail(null);
     setOauthNotice("GitHub session disconnected.");
     loadGithubAndCloudflare();
@@ -378,7 +386,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     try {
       const res = await fetch("/api/cloudflare/configure", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAdminAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ projectName: pagesProjectName }),
       });
       const data = (await res.json()) as CloudflareActionResult;
@@ -402,7 +410,10 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     setCfCleaningDns(true);
     setCfActionResult(null);
     try {
-      const res = await fetch("/api/cloudflare/cleanup-dns", { method: "POST" });
+      const res = await fetch("/api/cloudflare/cleanup-dns", {
+        method: "POST",
+        headers: getAdminAuthHeaders(),
+      });
       const data = await res.json();
       setCfActionResult({
         ok: Boolean(data.ok),
@@ -436,6 +447,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     try {
       const res = await fetch(`/api/cloudflare/dns/${encodeURIComponent(recordId)}`, {
         method: "DELETE",
+        headers: getAdminAuthHeaders(),
       });
       const data = await res.json();
       setCfActionResult({
@@ -467,7 +479,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     try {
       const res = await fetch("/api/cloudflare/provision-storage", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAdminAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ projectName: pagesProjectName }),
       });
       const data = await res.json();
@@ -495,7 +507,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     try {
       const res = await fetch("/api/cloudflare/deploy", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAdminAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ projectName: pagesProjectName }),
       });
       const data = await res.json();
@@ -521,7 +533,10 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     setCfCheckingActivation(true);
     setCfActionResult(null);
     try {
-      const res = await fetch("/api/cloudflare/activation-check", { method: "POST" });
+      const res = await fetch("/api/cloudflare/activation-check", {
+        method: "POST",
+        headers: getAdminAuthHeaders(),
+      });
       const data = (await res.json()) as CloudflareActionResult;
       setCfActionResult(data);
       loadGithubAndCloudflare();
@@ -545,7 +560,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
       const targetDomain = sslDiagnostic?.domain || "technolabs.online";
       const res = await fetch("/api/cloudflare/ssl-enforce", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAdminAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ domain: targetDomain }),
       });
       const data = (await res.json()) as CloudflareSslEnforceResponse;
@@ -582,7 +597,7 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
       const targetDomain = "technolabs.online";
       const res = await fetch("/api/cloudflare/ssl-enforce", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAdminAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ domain: targetDomain }),
       });
       const data = (await res.json()) as CloudflareSslEnforceResponse;

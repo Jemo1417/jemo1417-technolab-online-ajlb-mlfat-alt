@@ -30,12 +30,31 @@
     notifyParentQueue(items.length);
   }
 
+  function readAuthHeaders(extra) {
+    var headers = {};
+    if (extra) {
+      var keys = Object.keys(extra);
+      for (var i = 0; i < keys.length; i++) headers[keys[i]] = extra[keys[i]];
+    }
+    try {
+      var st = sessionStorage.getItem("technolab_session_token_v1") || "";
+      var at = sessionStorage.getItem("technolab_admin_token_v1") || "";
+      if (st && !headers["x-session-token"] && !headers["X-Session-Token"]) {
+        headers["x-session-token"] = st;
+      }
+      if (at && !headers["x-admin-token"] && !headers["X-Admin-Token"]) {
+        headers["x-admin-token"] = at;
+      }
+    } catch {}
+    return headers;
+  }
+
   function notifyParentQueue(count) {
     try {
       if (window.parent && window.parent !== window) {
         window.parent.postMessage(
           { type: "TECHNOLAB_QUEUE_STATUS", count: count, online: navigator.onLine },
-          "*"
+          window.location.origin
         );
       }
     } catch {
@@ -54,7 +73,7 @@
       try {
         var res = await nativeFetch(queue[i].url || "/api/worker", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: readAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(queue[i].payload),
         });
         if (!res.ok) remaining.push(queue[i]);
@@ -95,7 +114,9 @@
       }
 
       try {
-        var res = await nativeFetch(targetUrl, init);
+        var authInit = init ? Object.assign({}, init) : {};
+        authInit.headers = readAuthHeaders(init && init.headers ? init.headers : {});
+        var res = await nativeFetch(targetUrl, authInit);
         if (res.ok && isStateSync && readQueue().length > 0) {
           flushOfflineQueue();
         }
@@ -125,7 +146,7 @@
   };
 
   window.addEventListener("message", function (event) {
-    if (event.origin && event.origin !== window.location.origin) return;
+    if (event.origin !== window.location.origin) return;
     if (event.data && event.data.type === "TECHNOLAB_FLUSH_QUEUE") {
       flushOfflineQueue();
     } else if (event.data && event.data.type === "TECHNOLAB_FORCE_PULL") {
@@ -148,7 +169,10 @@
         return;
       }
       try {
-        var res = await nativeFetch("/api/worker/version", { cache: "no-store" });
+        var res = await nativeFetch("/api/worker/version", {
+          cache: "no-store",
+          headers: readAuthHeaders(),
+        });
         if (!res.ok) return;
         var meta = await res.json();
         var incoming = meta && meta.versionHash ? String(meta.versionHash) : "";

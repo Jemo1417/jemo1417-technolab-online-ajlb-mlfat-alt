@@ -36,16 +36,40 @@ test("computeStateHash produces identical hash regardless of activeUser session 
   assert.notEqual(h1, h3);
 });
 
-test("mergeProtectedStateFields preserves existing staffPasswords against empty incoming client state", () => {
-  const existing = { staffPasswords: { "32726": "SecretJamal#1" }, deletedArchive: [{ archiveId: "A1" }] };
-  const merged = mergeProtectedStateFields(existing, { staff: [], staffPasswords: {}, deletedArchive: [] });
-  assert.deepEqual(merged.staffPasswords, { "32726": "SecretJamal#1" });
-  assert.equal((merged.deletedArchive as Array<unknown>).length, 1);
+test("mergeProtectedStateFields blocks untrusted syncs from modifying passwords, roles, governance, or archive", () => {
+  const existing = {
+    staff: [{ emp_id: "32726", name: "Jamal", role: "admin" }],
+    staffPasswords: { "32726": "SecretJamal#1" },
+    accessGovernance: { version: 5 },
+    adminControls: { maintenanceReadOnly: false },
+    deletedArchive: [{ archiveId: "A1" }],
+  };
+  const untrusted = mergeProtectedStateFields(
+    existing,
+    {
+      staff: [],
+      staffPasswords: { "32726": "Hacked" },
+      accessGovernance: { version: 99 },
+      adminControls: { maintenanceReadOnly: true },
+      deletedArchive: [],
+      _explicitPasswordResetEmpId: "32726",
+    },
+    { trustedAdmin: false }
+  );
+  assert.deepEqual(untrusted.staffPasswords, { "32726": "SecretJamal#1" });
+  assert.deepEqual(untrusted.accessGovernance, { version: 5 });
+  assert.deepEqual(untrusted.adminControls, { maintenanceReadOnly: false });
+  assert.equal((untrusted.staff as Array<unknown>).length, 1);
+  assert.equal((untrusted.deletedArchive as Array<unknown>).length, 1);
 
-  const afterReset = mergeProtectedStateFields(existing, {
-    staff: [],
-    staffPasswords: {},
-    _explicitPasswordResetEmpId: "32726",
-  });
+  const afterReset = mergeProtectedStateFields(
+    existing,
+    {
+      staff: [],
+      staffPasswords: {},
+      _explicitPasswordResetEmpId: "32726",
+    },
+    { trustedAdmin: true }
+  );
   assert.deepEqual(afterReset.staffPasswords, {});
 });
