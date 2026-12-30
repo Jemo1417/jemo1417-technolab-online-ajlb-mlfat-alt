@@ -3,6 +3,19 @@
   "name": "Jemo1417/Technolab-online اجلب ملفات التطبيق وقم بفحصه",
   "createdAt": "2026-12-30T16:26:58.755Z",
   "filename": "a110a467-8306-4f05-81c2-48ed0f33ee0e.json",
-  "geminiStarted": false,
-  "messages": []
+  "geminiStarted": true,
+  "messages": [
+    {
+      "id": "ccf13dd0-188d-4c08-9a32-3b2cd54d9e27",
+      "role": "user",
+      "content": "Jemo1417/Technolab-online\nاجلب ملفات التطبيق وقم بفحصه لنقوم بتطويره وإغلاق الثغرات التي فيه",
+      "status": "pending",
+      "model": "gemini-helium-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-30T16:27:00.796Z",
+      "sender": "ios",
+      "is_cancelled": false
+    }
+  ]
 }
