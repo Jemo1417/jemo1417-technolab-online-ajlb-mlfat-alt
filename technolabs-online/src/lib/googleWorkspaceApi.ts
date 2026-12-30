@@ -1,4 +1,5 @@
 import { getDriveAccessToken, signInWithGoogleDrive } from "./googleDrive";
+import { sanitizeSpreadsheetCell } from "../../shared/spreadsheetSanitizer";
 import {
   formatWorkspaceApiError,
   resolveGooglePickerOrigin,
@@ -131,7 +132,9 @@ export async function createLabSpreadsheet(
       `https://sheets.googleapis.com/v4/spreadsheets/${safeId}/values/${range}?valueInputOption=RAW`,
       {
         method: "PUT",
-        body: JSON.stringify({ values: rows }),
+        body: JSON.stringify({
+          values: rows.map((row) => row.map((cell) => sanitizeSpreadsheetCell(cell))),
+        }),
       }
     );
   }

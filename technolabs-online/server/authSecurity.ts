@@ -9,6 +9,11 @@ export const ADMIN_ONLY_STATE_KEYS = new Set<string>([
   "staffPasswords",
   "_explicitPasswordResetEmpId",
   "_explicitClearArchive",
+  "_oauthLinks",
+  "_deviceSessions",
+  "_tokenVersions",
+  "_syncChanges",
+  "_stateVersion",
   "accessGovernance",
   "adminControls",
   "deletedArchive",
@@ -17,6 +22,48 @@ export const ADMIN_ONLY_STATE_KEYS = new Set<string>([
   "waTargetPhone",
   "waLabPhone",
 ]);
+
+export const DEFAULT_ACCESS_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (silently refreshed by tl_refresh)
+export const DEFAULT_REFRESH_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days sliding window
+export const MAX_DEVICE_SESSIONS_TOTAL = 200;
+export const MAX_DEVICES_PER_EMPLOYEE = 10;
+
+export interface OAuthLinkRecord {
+  empId: string;
+  provider: "google" | "apple";
+  sub: string;
+  email: string;
+  displayName: string;
+  linkedAt: string;
+}
+
+export interface DeviceSessionRecord {
+  sessionId: string;
+  empId: string;
+  role: string;
+  provider: "google" | "apple" | "password";
+  tokenHash: string;
+  deviceId: string;
+  deviceName: string;
+  userAgent: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  revoked: boolean;
+}
+
+export interface PublicDeviceSession {
+  sessionId: string;
+  empId: string;
+  role: string;
+  provider: "google" | "apple" | "password";
+  deviceId: string;
+  deviceName: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  revoked: boolean;
+}
 
 const VALID_EMP_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 const DEFAULT_ADMIN_EMP_ID = "32726";
@@ -281,6 +328,10 @@ export function sanitizeMasterStateForClient(
   delete copy.staffPasswords;
   delete copy._explicitPasswordResetEmpId;
   delete copy._explicitClearArchive;
+  delete copy._oauthLinks;
+  delete copy._deviceSessions;
+  delete copy._tokenVersions;
+  delete copy._syncChanges;
 
   if (!isAdmin) {
     delete copy.deletedArchive;
@@ -309,7 +360,11 @@ export function stripAdminOnlyPatchKeys(
     if (
       key === "staffPasswords" ||
       key === "_explicitPasswordResetEmpId" ||
-      key === "_explicitClearArchive"
+      key === "_explicitClearArchive" ||
+      key === "_oauthLinks" ||
+      key === "_deviceSessions" ||
+      key === "_tokenVersions" ||
+      key === "_syncChanges"
     ) {
       continue;
     }
@@ -319,6 +374,173 @@ export function stripAdminOnlyPatchKeys(
     clean[key] = value;
   }
   return clean;
+}
+
+export function generateOpaqueRefreshToken(): string {
+  return crypto.randomBytes(32).toString("base64url");
+}
+
+export function hashRefreshToken(token: string): string {
+  return crypto.createHash("sha256").update(String(token || ""), "utf8").digest("hex");
+}
+
+export function issueDeviceSession(
+  existingSessions: unknown,
+  params: {
+    empId: string;
+    role: string;
+    provider: "google" | "apple" | "password";
+    deviceId?: string;
+    deviceName?: string;
+    userAgent?: string;
+    nowMs?: number;
+    ttlMs?: number;
+  }
+): {
+  refreshToken: string;
+  session: DeviceSessionRecord;
+  nextSessions: DeviceSessionRecord[];
+} {
+  const nowMs = params.nowMs ?? Date.now();
+  const ttlMs = params.ttlMs ?? DEFAULT_REFRESH_TTL_MS;
+  const refreshToken = generateOpaqueRefreshToken();
+  const tokenHash = hashRefreshToken(refreshToken);
+  const cleanEmp = String(params.empId || "").trim();
+  const cleanDeviceId = String(params.deviceId || "").trim().slice(0, 80);
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + ttlMs).toISOString();
+  const session: DeviceSessionRecord = {
+    sessionId: `dev_${crypto.randomBytes(9).toString("hex")}`,
+    empId: cleanEmp,
+    role: String(params.role || "staff").trim() || "staff",
+    provider: params.provider,
+    tokenHash,
+    deviceId: cleanDeviceId,
+    deviceName: String(params.deviceName || "جهاز موثوق").trim().slice(0, 80),
+    userAgent: String(params.userAgent || "").trim().slice(0, 180),
+    createdAt: nowIso,
+    lastUsedAt: nowIso,
+    expiresAt,
+    revoked: false,
+  };
+
+  const list = Array.isArray(existingSessions)
+    ? (existingSessions as DeviceSessionRecord[]).filter(
+        (s) => s && typeof s === "object" && !s.revoked && Date.parse(s.expiresAt) > nowMs
+      )
+    : [];
+
+  // Replace previous session for same employee + deviceId so re-login doesn't pile up duplicates
+  const filtered = cleanDeviceId
+    ? list.filter((s) => !(s.empId === cleanEmp && s.deviceId === cleanDeviceId))
+    : list;
+
+  // Enforce max devices per employee (keep newest)
+  const own = filtered.filter((s) => s.empId === cleanEmp);
+  const others = filtered.filter((s) => s.empId !== cleanEmp);
+  const cappedOwn = [session, ...own].slice(0, MAX_DEVICES_PER_EMPLOYEE);
+  const nextSessions = [...cappedOwn, ...others].slice(0, MAX_DEVICE_SESSIONS_TOTAL);
+  return { refreshToken, session, nextSessions };
+}
+
+export function rotateDeviceSession(
+  existingSessions: unknown,
+  providedRefreshToken: string,
+  nowMs: number = Date.now(),
+  ttlMs: number = DEFAULT_REFRESH_TTL_MS
+): {
+  valid: boolean;
+  newRefreshToken?: string;
+  session?: DeviceSessionRecord;
+  nextSessions: DeviceSessionRecord[];
+} {
+  const cleanToken = String(providedRefreshToken || "").trim();
+  const list = Array.isArray(existingSessions)
+    ? (existingSessions as DeviceSessionRecord[]).filter((s) => s && typeof s === "object")
+    : [];
+  if (!cleanToken) return { valid: false, nextSessions: list };
+
+  const providedHash = hashRefreshToken(cleanToken);
+  const idx = list.findIndex(
+    (s) =>
+      !s.revoked &&
+      typeof s.tokenHash === "string" &&
+      timingSafeSha256Equal(s.tokenHash, providedHash)
+  );
+  if (idx < 0) return { valid: false, nextSessions: list };
+
+  const current = list[idx];
+  const expMs = Date.parse(current.expiresAt);
+  if (!Number.isFinite(expMs) || expMs <= nowMs) {
+    const next = list.filter((_, i) => i !== idx);
+    return { valid: false, nextSessions: next };
+  }
+
+  const newRefreshToken = generateOpaqueRefreshToken();
+  const updated: DeviceSessionRecord = {
+    ...current,
+    tokenHash: hashRefreshToken(newRefreshToken),
+    lastUsedAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(nowMs + ttlMs).toISOString(),
+  };
+  const nextSessions = list.map((s, i) => (i === idx ? updated : s));
+  return { valid: true, newRefreshToken, session: updated, nextSessions };
+}
+
+export function revokeDeviceSessions(
+  existingSessions: unknown,
+  criteria: { sessionId?: string; empId?: string; tokenHash?: string; allNonAdmin?: boolean }
+): DeviceSessionRecord[] {
+  const list = Array.isArray(existingSessions)
+    ? (existingSessions as DeviceSessionRecord[]).filter((s) => s && typeof s === "object")
+    : [];
+  return list.map((s) => {
+    if (criteria.allNonAdmin && s.empId !== DEFAULT_ADMIN_EMP_ID) {
+      return { ...s, revoked: true };
+    }
+    if (criteria.sessionId && s.sessionId === criteria.sessionId) {
+      if (criteria.empId && s.empId !== criteria.empId) return s;
+      return { ...s, revoked: true };
+    }
+    if (criteria.tokenHash && s.tokenHash === criteria.tokenHash) {
+      return { ...s, revoked: true };
+    }
+    if (criteria.empId && !criteria.sessionId && s.empId === criteria.empId) {
+      return { ...s, revoked: true };
+    }
+    return s;
+  });
+}
+
+export function toPublicDeviceSession(s: DeviceSessionRecord): PublicDeviceSession {
+  return {
+    sessionId: s.sessionId,
+    empId: s.empId,
+    role: s.role,
+    provider: s.provider,
+    deviceId: s.deviceId,
+    deviceName: s.deviceName,
+    createdAt: s.createdAt,
+    lastUsedAt: s.lastUsedAt,
+    expiresAt: s.expiresAt,
+    revoked: Boolean(s.revoked),
+  };
+}
+
+export function makeOAuthLinkKey(provider: "google" | "apple", sub: string): string {
+  return `${provider}:${String(sub || "").trim()}`;
+}
+
+export function bumpTokenVersion(rawVersions: unknown, empId: string): Record<string, number> {
+  const map: Record<string, number> =
+    rawVersions && typeof rawVersions === "object"
+      ? { ...(rawVersions as Record<string, number>) }
+      : {};
+  const cleanEmp = String(empId || "").trim();
+  if (cleanEmp) {
+    map[cleanEmp] = (Number(map[cleanEmp]) || 0) + 1;
+  }
+  return map;
 }
 
 export function migratePlaintextPasswords(

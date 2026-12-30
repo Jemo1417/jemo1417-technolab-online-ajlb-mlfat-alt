@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { getSessionAuthHeaders } from "../lib/authHeaders";
+import { getSessionAuthHeaders, readStoredAuthSnapshot } from "../lib/authHeaders";
 import {
   Package,
   Search,
@@ -151,6 +151,7 @@ export function InventoryDashboard() {
   });
   const [workerConsumptionEvents, setWorkerConsumptionEvents] = useState<ConsumptionEvent[]>([]);
   const [workerMasterState, setWorkerMasterState] = useState<Record<string, unknown> | null>(null);
+  const [v2InventoryVersion, setV2InventoryVersion] = useState<number | null>(null);
 
   // Google Sheets Audit Export state
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
@@ -254,6 +255,68 @@ export function InventoryDashboard() {
 
   useEffect(() => {
     let active = true;
+    const mapCategory = (raw: unknown): ReagentItem["category"] => {
+      const s = String(raw || "").toLowerCase();
+      if (s.includes("hema") || s.includes("دم") && !s.includes("بنك")) return "Hematology";
+      if (s.includes("immun") || s.includes("hormon") || s.includes("هرمون")) return "Immunology";
+      if (s.includes("blood bank") || s.includes("بنك الدم")) return "Blood Bank";
+      if (s.includes("bio") || s.includes("chem") || s.includes("كيمياء")) return "Biochemistry";
+      return "Other";
+    };
+    const loadV2Inventory = async () => {
+      if (!readStoredAuthSnapshot().authenticated || !navigator.onLine) return;
+      try {
+        const res = await fetch("/api/v2/inventory", {
+          cache: "no-store",
+          credentials: "include",
+          headers: getSessionAuthHeaders(),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          success?: boolean;
+          version?: number;
+          items?: Array<Record<string, unknown>>;
+        };
+        if (!active || !data?.success) return;
+        if (typeof data.version === "number") setV2InventoryVersion(data.version);
+        if (Array.isArray(data.items) && data.items.length > 0) {
+          const mapped: ReagentItem[] = data.items
+            .filter((it) => it && typeof it === "object" && (it.name || it.id !== undefined))
+            .map((it) => {
+              const pack = Math.max(1, Number(it.pack_size || 1));
+              const qty =
+                typeof it.quantity === "number"
+                  ? it.quantity
+                  : Number(it.lab_boxes ?? it.labBoxes ?? 0) * pack + Number(it.lab_carts ?? it.labCarts ?? 0);
+              return {
+                id: String(it.id ?? `srv-${Math.random().toString(36).slice(2, 8)}`),
+                name: String(it.name || "كاشف مخبري"),
+                category: mapCategory(it.category),
+                lotNumber: String(it.lot || it.lotNumber || "—"),
+                barcode: it.barcode ? String(it.barcode) : undefined,
+                symbology: it.symbology ? String(it.symbology) : undefined,
+                storageTemp: String(it.storageTemp || it.storage_temp || "2°C - 8°C"),
+                supplier: String(it.supplier || it.company || "—"),
+                quantity: Number.isFinite(qty) ? Math.max(0, qty) : 0,
+                minThreshold: Number.isFinite(Number(it.minThreshold)) ? Number(it.minThreshold) : 2,
+                expiryDate: String(it.expiry || it.expiryDate || ""),
+                unit: String(it.unit || "Cartridges"),
+              };
+            });
+          if (mapped.length > 0) setReagents(mapped);
+        }
+      } catch {
+        // Keep localStorage cache intact when offline or unavailable
+      }
+    };
+    void loadV2Inventory();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     const loadWorkerHistory = async () => {
       try {
         const res = await fetch("/api/worker", {
@@ -348,11 +411,30 @@ export function InventoryDashboard() {
       }
     }
 
+    const nextQty = targetReagent ? Math.max(0, targetReagent.quantity + delta) : 0;
     const action = { type: "ADJUST_QUANTITY", payload: { id, delta } };
     if (navigator.onLine) {
       try {
+        if (readStoredAuthSnapshot().authenticated) {
+          const v2Res = await fetch(`/api/v2/inventory/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            credentials: "include",
+            headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              quantity: nextQty,
+              lab_carts: nextQty,
+              ...(v2InventoryVersion !== null ? { expectedVersion: v2InventoryVersion } : {}),
+            }),
+          });
+          if (v2Res.ok) {
+            const v2Data = (await v2Res.json().catch(() => ({}))) as { version?: number };
+            if (typeof v2Data.version === "number") setV2InventoryVersion(v2Data.version);
+            return;
+          }
+        }
         const res = await fetch("/api/inventory/sync-queue", {
           method: "POST",
+          credentials: "include",
           headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ items: [action] }),
         });

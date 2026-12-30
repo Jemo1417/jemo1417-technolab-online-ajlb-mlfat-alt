@@ -333,7 +333,7 @@ const ADMIN_PLAN_TASKS: AdminPlanTaskItem[] = [
     id: "infra_whatsapp_sync_domain",
     horizon: "infra",
     cadence: "أسبوعياً",
-    title: "فحص تنبيهات واتساب (0505610803 / 0543296054) والمزامنة والنطاق",
+    title: "فحص تنبيهات واتساب والمزامنة والنطاق",
     description: "اختبار وصول تنبيهات واتساب لرقم الأدمن ورقم المختبر وفحص قناة المزامنة اللحظية SSE وحالة technolabs.online.",
     targetTab: "__controls__",
     priority: "high",
@@ -347,7 +347,7 @@ const HORIZON_META: Record<PlanHorizon, { label: string; subtitle: string }> = {
   quality: { label: "3. الجودة والاعتماد (CBAHI / CAP)", subtitle: "مؤشرات KPIs، خطط CAPA، PT/EQA، السياسات" },
   rbac: { label: "4. الطاقم والصلاحيات والأمن السيبراني", subtitle: "مصفوفة RBAC الـ 12، SCFHS، الشفتات، كلمات المرور" },
   supply: { label: "5. المخزون الذكي والموردين والميزانية", subtitle: "النواقص، FEFO، الجرد الذكي، أوامر الشراء" },
-  infra: { label: "6. البنية التحتية والنسخ والاتصالات", subtitle: "Google Drive، Snapshots، واتساب 0505610803 و 0543296054" },
+  infra: { label: "6. البنية التحتية والنسخ والاتصالات", subtitle: "Google Drive، Snapshots، تنبيهات واتساب" },
 };
 
 function readCompletedTasks(): string[] {

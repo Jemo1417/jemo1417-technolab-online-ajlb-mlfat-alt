@@ -1120,7 +1120,7 @@
               <i class="fa-solid fa-paper-plane"></i>
               <span>إرسال إشعار تجريبي</span>
             </button>
-            <a id="waLatestDirectLink" href="https://wa.me/966505610803" target="_blank" rel="noopener noreferrer" class="hidden px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black rounded-xl shadow transition items-center gap-1.5">
+            <a id="waLatestDirectLink" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black rounded-xl shadow transition items-center gap-1.5">
               <i class="fa-brands fa-whatsapp text-sm"></i>
               <span>فتح آخر تنبيه في واتساب ↗</span>
             </a>
@@ -1131,14 +1131,13 @@
           <div class="bg-emerald-50 rounded-2xl p-4 border border-emerald-200 space-y-2">
             <span class="text-xs font-bold text-emerald-700">رقم استقبال الإشعارات المستهدف</span>
             <div class="flex gap-1.5">
-              <input type="text" id="waTargetPhone" value="966505610803" onchange="saveWhatsAppTargetPhone(this.value)" dir="ltr" class="flex-1 px-3 py-2 bg-white border border-emerald-300 rounded-xl text-sm font-bold text-slate-800 focus:outline-none" />
+              <input type="text" id="waTargetPhone" value="" placeholder="9665xxxxxxxx" onchange="saveWhatsAppTargetPhone(this.value)" dir="ltr" class="flex-1 px-3 py-2 bg-white border border-emerald-300 rounded-xl text-sm font-bold text-slate-800 focus:outline-none" />
               <button type="button" onclick="saveWhatsAppTargetPhone(document.getElementById('waTargetPhone').value)" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-black">حفظ</button>
             </div>
             <div class="flex flex-wrap items-center gap-1 pt-1">
-              <span class="text-[10px] text-slate-500 font-bold">أرقام جاهزة:</span>
-              <button type="button" onclick="saveWhatsAppTargetPhone('966505610803'); document.getElementById('waTargetPhone').value='966505610803';" class="px-2 py-0.5 rounded-lg bg-white border border-emerald-200 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100">أ. جمال Admin (0505610803)</button>
-              <button type="button" onclick="saveWhatsAppTargetPhone('966543296054'); document.getElementById('waTargetPhone').value='966543296054';" class="px-2 py-0.5 rounded-lg bg-white border border-sky-200 text-[10px] font-bold text-sky-800 hover:bg-sky-100">جوال المختبر (0543296054)</button>
-              <button type="button" onclick="saveWhatsAppTargetPhone('966555555555'); document.getElementById('waTargetPhone').value='966555555555';" class="px-2 py-0.5 rounded-lg bg-white border border-emerald-200 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100">د. عمرو (رئيس المختبر)</button>
+              <span class="text-[10px] text-slate-500 font-bold">أرقام محفوظة:</span>
+              <button type="button" onclick="if(state.adminPhone){saveWhatsAppTargetPhone(state.adminPhone); document.getElementById('waTargetPhone').value=state.adminPhone;}" class="px-2 py-0.5 rounded-lg bg-white border border-emerald-200 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100">جوال الأدمن (مُدار سحابياً)</button>
+              <button type="button" onclick="if(state.labPhone){saveWhatsAppTargetPhone(state.labPhone); document.getElementById('waTargetPhone').value=state.labPhone;}" class="px-2 py-0.5 rounded-lg bg-white border border-sky-200 text-[10px] font-bold text-sky-800 hover:bg-sky-100">جوال المختبر (مُدار سحابياً)</button>
             </div>
             <span class="text-[10px] text-emerald-600">يدعم 05xxxxxxxx أو 9665xxxxxxxx تلقائياً</span>
           </div>
@@ -4531,6 +4530,24 @@
       </div>
 
       <div id="identityLoginView" class="space-y-4">
+      <!-- تسجيل الدخول السريع مرة واحدة بـ Apple أو Google (تحفظ الجلسة على الجوال) -->
+      <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5 text-right">
+        <div class="text-[11px] font-black text-emerald-900 flex items-center gap-1.5">
+          <i class="fa-solid fa-mobile-screen-button text-emerald-600"></i>
+          <span>سجّل دخولك مرة واحدة بـ Apple أو Google — وتُحفظ الجلسة على جوالك تلقائياً</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button type="button" onclick="triggerEmployeeOAuthLogin('apple')" class="w-full h-11 rounded-xl bg-black hover:bg-slate-900 text-white font-black text-xs flex items-center justify-center gap-2 shadow-xs cursor-pointer transition">
+            <i class="fa-brands fa-apple text-base"></i>
+            <span>المتابعة عبر Apple</span>
+          </button>
+          <button type="button" onclick="triggerEmployeeOAuthLogin('google')" class="w-full h-11 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 font-black text-xs flex items-center justify-center gap-2 shadow-xs cursor-pointer transition">
+            <i class="fa-brands fa-google text-sky-600"></i>
+            <span>المتابعة عبر Google</span>
+          </button>
+        </div>
+      </div>
+
       <!-- بطاقة التحقق المباشر بالرقم الوظيفي -->
       <div class="p-4 rounded-2xl bg-gradient-to-b from-slate-900 to-slate-800 text-white space-y-3 text-right">
         <div class="flex items-center justify-between">
@@ -5334,13 +5351,13 @@
       <div class="space-y-1.5">
         <div class="flex items-center justify-between">
           <label for="quickWaMessagePreview" class="font-black text-slate-700">نص الرسالة الجاهزة للإرسال:</label>
-          <span id="quickWaTargetLabel" dir="ltr" class="font-mono text-[11px] font-bold text-emerald-700">966505610803</span>
+          <span id="quickWaTargetLabel" dir="ltr" class="font-mono text-[11px] font-bold text-emerald-700">—</span>
         </div>
         <textarea id="quickWaMessagePreview" rows="6" oninput="syncQuickWaLinkHref()" class="w-full rounded-2xl border border-slate-300 bg-slate-50 p-3 text-xs font-bold text-slate-800 leading-relaxed focus:outline-none focus:border-emerald-500"></textarea>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 pt-1">
-        <a id="quickWaOpenLink" href="https://wa.me/966505610803" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black shadow inline-flex items-center justify-center gap-2 transition">
+        <a id="quickWaOpenLink" href="#" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black shadow inline-flex items-center justify-center gap-2 transition">
           <i class="fa-brands fa-whatsapp text-base"></i>
           <span>فتح وإرسال عبر واتساب الآن ↗</span>
         </a>
@@ -5384,26 +5401,8 @@
       staff: ["critical_results", "fridges_temp"]
     };
 
-    // قائمة الموظفين الـ 17 المعتمدة[span_4](start_span)[span_4](end_span)
-    const ALL_STAFF_DEFAULT = [
-      { id: 1, name: "Jamal Asiri", emp_id: "32726", phone: "0505610803", hiring: "02-11-2024", email: "-", section: "ADMINISTRATION", role: "admin", permissions: DEFAULT_ROLE_PERMS.admin },
-      { id: 2, name: "DR. AMR", emp_id: "30001", phone: "0500000000", hiring: "01-01-2024", email: "amr@technolabs.online", section: "ADMINISTRATION", role: "director", permissions: DEFAULT_ROLE_PERMS.director },
-      { id: 3, name: "FAISAL YAHYA", emp_id: "32731", phone: "0541156185", hiring: "02-11-2024", email: "Fasial.foxy1@gmail.com", section: "CORE LAB", role: "supervisor", permissions: DEFAULT_ROLE_PERMS.supervisor },
-      { id: 4, name: "ABDULLA ALSHARIF", emp_id: "30129", phone: "0535459126", hiring: "29-05-2025", email: "alsharif30129@gmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 5, name: "REEM ALI", emp_id: "30927", phone: "0559204026", hiring: "16-10-2024", email: "reeeeo.1413@gmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 6, name: "OMER TAHIR", emp_id: "32728", phone: "0502494505", hiring: "02-11-2024", email: "omermohtahir@gmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 7, name: "SAQER ALI", emp_id: "34198", phone: "0550174018", hiring: "21-04-2025", email: "sqqr1818@gmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 8, name: "RAGHAD QASEM", emp_id: "34197", phone: "0509358950", hiring: "20-04-2025", email: "raaghadqasem@gmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 9, name: "QARAN SAEED", emp_id: "36911", phone: "0531274418", hiring: "29-12-2025", email: "Qaran.aldail@gmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 10, name: "BUSHRA SAEED", emp_id: "37234", phone: "0502775505", hiring: "05-01-2026", email: "Bushrasaeedali@hotmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 11, name: "ABDULMAJEED MUSHABAB", emp_id: "37242", phone: "0567680810", hiring: "05-01-2026", email: "alasiri.ab7@gmail.com", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 12, name: "Dr. walla rabie", emp_id: "37520", phone: "0557876987", hiring: "01-02-2026", email: "-", section: "CORE LAB", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 13, name: "AMJAD YAHYA", emp_id: "32693", phone: "0568282318", hiring: "02-11-2024", email: "Amjad10231@gmail.com", section: "BLOOD BANK", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 14, name: "ABDU ALAYAFI", emp_id: "36246", phone: "0557737061", hiring: "16-11-2025", email: "Abdoaliabdallh1416@gmail.com", section: "BLOOD BANK", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 15, name: "RAWAN ALARAFJI", emp_id: "36248", phone: "0592662323", hiring: "28-10-2025", email: "rawanabdullah56@gmail.com", section: "BLOOD BANK", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 16, name: "KAWTHAR ASSIRI", emp_id: "36250", phone: "0532443539", hiring: "28-10-2025", email: "iikrii303@gmail.com", section: "BLOOD BANK", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff },
-      { id: 17, name: "Dr.mustafa yahya", emp_id: "37525", phone: "0509854263", hiring: "01-02-2026", email: "-", section: "BLOOD BANK", role: "staff", permissions: DEFAULT_ROLE_PERMS.staff }
-    ];
+    // قائمة الموظفين تُحمّل حصراً من الخادم بعد المصادقة (منع تسريب البيانات الشخصية في الواجهة العامة - PDPL)
+    const ALL_STAFF_DEFAULT = [];
 
     const DEFAULT_CONTROLS = [
       { id: 1, name: "conCC (كاليبريتور الكيمياء الجديد)", device: "Cobas c311 - الكيمياء الحيوية", lot: "LOT-CC2026", date: "كل يوم سبت (أسبوعي)", status: "تنبيه التحضير مفعل ✓" },
@@ -5525,13 +5524,13 @@
       lastScheduledAlertDate: "",
       deletedArchive: [],
       kpis: [],
-      adminPhone: "0505610803",
-      labPhone: "0543296054",
-      waTargetPhone: "966505610803",
-      waLabPhone: "966543296054",
+      adminPhone: "",
+      labPhone: "",
+      waTargetPhone: "",
+      waLabPhone: "",
       adminControls: {
-        adminPhone: "0505610803",
-        labPhone: "0543296054",
+        adminPhone: "",
+        labPhone: "",
         waRoutingMode: "both",
         maintenanceReadOnly: false,
         lockStaffInventoryEdit: false,
@@ -5568,8 +5567,8 @@
     function getAuthHeaders(extra) {
       const headers = Object.assign({}, extra || {});
       try {
-        const st = sessionStorage.getItem("technolab_session_token_v1") || "";
-        const at = sessionStorage.getItem("technolab_admin_token_v1") || "";
+        const st = sessionStorage.getItem("technolab_session_token_v1") || localStorage.getItem("technolab_session_token_v1") || "";
+        const at = sessionStorage.getItem("technolab_admin_token_v1") || localStorage.getItem("technolab_admin_token_v1") || "";
         if (st) headers["x-session-token"] = st;
         if (at) headers["x-admin-token"] = at;
       } catch {}
@@ -5585,15 +5584,15 @@
 
     function ensureExtendedLabState(s) {
       if (!s || typeof s !== "object") return;
-      if (!s.staff || s.staff.length < 17) s.staff = ALL_STAFF_DEFAULT;
+      if (!Array.isArray(s.staff)) s.staff = [];
       if (!s.staffPasswords || typeof s.staffPasswords !== "object") s.staffPasswords = {};
       if (!s.barcodeCatalog || typeof s.barcodeCatalog !== "object") s.barcodeCatalog = {};
       if (!Array.isArray(s.dispenseHistory)) s.dispenseHistory = [];
       if (!Array.isArray(s.deletedArchive)) s.deletedArchive = [];
-      if (!s.adminPhone) s.adminPhone = "0505610803";
-      if (!s.labPhone) s.labPhone = "0543296054";
-      if (!s.waTargetPhone) s.waTargetPhone = "966505610803";
-      if (!s.waLabPhone) s.waLabPhone = "966543296054";
+      if (!s.adminPhone) s.adminPhone = "";
+      if (!s.labPhone) s.labPhone = "";
+      if (!s.waTargetPhone) s.waTargetPhone = "";
+      if (!s.waLabPhone) s.waLabPhone = "";
       if (!Array.isArray(s.bloodBankUnits)) {
         const soonDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
         const safeDate = new Date(Date.now() + 22 * 86400000).toISOString().slice(0, 10);
@@ -5686,9 +5685,11 @@
         if (activeModalOpen) return;
       });
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("/technolabs/sw.js", { scope: "/technolabs/" })
-          .then((reg) => { try { void reg.update(); } catch {} })
-          .catch(() => {});
+        if (window.self === window.top) {
+          navigator.serviceWorker.register("/technolabs/sw.js", { scope: "/technolabs/" })
+            .then((reg) => { try { void reg.update(); } catch {} })
+            .catch(() => {});
+        }
         setTimeout(() => {
           if (window.TechnoLabFastBarcode) void window.TechnoLabFastBarcode.warmup();
         }, 200);
@@ -5712,12 +5713,23 @@
 
     function getAuthSession() {
       try {
-        const raw = sessionStorage.getItem(AUTH_SESSION_KEY);
+        const raw = sessionStorage.getItem(AUTH_SESSION_KEY) || localStorage.getItem(AUTH_SESSION_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!parsed || !parsed.emp_id) return null;
-        const found = state.staff.find(s => String(s.emp_id).trim() === String(parsed.emp_id).trim());
-        return found ? { ...parsed, staffRecord: found } : null;
+        const empId = String(parsed.emp_id).trim();
+        const found = state.staff.find(s => String(s.emp_id).trim() === empId);
+        if (found) return { ...parsed, staffRecord: found };
+        // Allow restored persistent sessions before staff directory finishes syncing from cloud
+        return {
+          ...parsed,
+          staffRecord: {
+            emp_id: empId,
+            name: parsed.name || empId,
+            role: parsed.role || (empId === "32726" ? "admin" : "staff"),
+            permissions: parsed.role === "admin" || empId === "32726" ? DEFAULT_ROLE_PERMS.admin : DEFAULT_ROLE_PERMS.staff,
+          }
+        };
       } catch {
         return null;
       }
@@ -6542,10 +6554,22 @@
     }
 
     function logoutActiveSession() {
-      sessionStorage.removeItem(AUTH_SESSION_KEY);
-      sessionStorage.removeItem("technolab_admin_token_v1");
-      sessionStorage.removeItem("technolab_session_token_v1");
-      fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      let storedRefresh = "";
+      try {
+        const pr = JSON.parse(localStorage.getItem("technolab_persistent_session_v2") || "{}");
+        storedRefresh = String(pr?.refreshToken || "");
+      } catch {}
+      for (const k of [AUTH_SESSION_KEY, "technolab_admin_token_v1", "technolab_session_token_v1"]) {
+        try { sessionStorage.removeItem(k); } catch {}
+        try { localStorage.removeItem(k); } catch {}
+      }
+      try { localStorage.removeItem("technolab_persistent_session_v2"); } catch {}
+      fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {})
+      }).catch(() => {});
       applyAuthenticatedSessionToState();
       const pinBox = document.getElementById("smartPinLookupInput");
       const empBox = document.getElementById("idManualEmpId");
@@ -6575,9 +6599,19 @@
         return false;
       }
       const cleanId = String(emp_id || "").trim();
-      const found = state.staff.find(s => String(s.emp_id).trim() === cleanId);
-      if (!found) return false;
-      const verifiedRole = resolveGuaranteedRole(found.name, cleanId, role || found.role);
+      if (!Array.isArray(state.staff)) state.staff = [];
+      let found = state.staff.find(s => String(s.emp_id).trim() === cleanId);
+      const verifiedRole = resolveGuaranteedRole(name || found?.name || "", cleanId, role || found?.role);
+      if (!found) {
+        found = {
+          emp_id: cleanId,
+          name: String(name || (cleanId === "32726" ? "Jamal Asiri" : cleanId)).trim(),
+          role: verifiedRole,
+          section: cleanId === "32726" ? "QUALITY" : "",
+          permissions: DEFAULT_ROLE_PERMS[verifiedRole] || DEFAULT_ROLE_PERMS.staff
+        };
+        state.staff.push(found);
+      }
       found.role = verifiedRole;
       const perms = (verifiedRole === "admin")
         ? DEFAULT_ROLE_PERMS.admin
@@ -6589,12 +6623,14 @@
         role: verifiedRole,
         permissions: perms
       };
-      sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify({
+      const serializedSess = JSON.stringify({
         emp_id: cleanId,
         name: found.name,
         role: verifiedRole,
         authenticatedAt: Date.now()
-      }));
+      });
+      sessionStorage.setItem(AUTH_SESSION_KEY, serializedSess);
+      try { localStorage.setItem(AUTH_SESSION_KEY, serializedSess); } catch {}
       logAudit(`تسجيل الدخول بالرقم الوظيفي وكلمة المرور: ${state.activeUser.name} (${verifiedRole.toUpperCase()})`);
       closeModal("roleSwitcherModal");
       saveState();
@@ -6681,11 +6717,11 @@
     }
 
     function normalizeWhatsAppPhoneClient(phone) {
-      let clean = normalizeDigits(phone || state.waTargetPhone || "966505610803").replace(/[^0-9]/g, "");
+      let clean = normalizeDigits(phone || state.waTargetPhone || "").replace(/[^0-9]/g, "");
       if (clean.startsWith("00")) clean = clean.slice(2);
       if (/^05\d{8}$/.test(clean)) clean = "966" + clean.slice(1);
       else if (/^5\d{8}$/.test(clean)) clean = "966" + clean;
-      return clean || "966505610803";
+      return clean || "";
     }
 
     async function saveWhatsAppTargetPhone(rawVal) {
@@ -6718,14 +6754,14 @@
     function syncQuickWaLinkHref() {
       const txtEl = document.getElementById("quickWaMessagePreview");
       const linkEl = document.getElementById("quickWaOpenLink");
-      const phone = normalizeWhatsAppPhoneClient(state.waTargetPhone || "966505610803");
+      const phone = normalizeWhatsAppPhoneClient(state.waTargetPhone || "");
       if (linkEl && txtEl) {
         linkEl.href = `https://wa.me/${phone}?text=${encodeURIComponent(txtEl.value || "")}`;
       }
     }
 
     function openQuickWhatsAppModal(title, rawText, dispatchResult) {
-      const phone = normalizeWhatsAppPhoneClient(dispatchResult?.log?.recipientPhone || state.waTargetPhone || "966505610803");
+      const phone = normalizeWhatsAppPhoneClient(dispatchResult?.log?.recipientPhone || state.waTargetPhone || "");
       const subtitleEl = document.getElementById("quickWaSubtitle");
       const targetEl = document.getElementById("quickWaTargetLabel");
       const statusBox = document.getElementById("quickWaStatusBox");
@@ -6987,7 +7023,7 @@
     }
 
     function dispatchAiPoViaWhatsApp() {
-      const phone = "966505610803";
+      const phone = normalizeWhatsAppPhoneClient(state.waTargetPhone || state.adminPhone || "");
       const msg = `📦 طلب شراء محاليل وكيتات طبية عاجل (TechnoLab AI)\nمستشفى الحياة أبها — قسم المختبر وبنك الدم\n• الأصناف: Alinity c Creatinine & Alinity i Troponin-I & Alinity c Glucose\n• الميزانية التقديرية: ~45,000 ريال\n• حالة الاعتماد: معتمد من إدارة المختبر\nيرجى اعتماد التوريد فوراً. شكرًا لتعاونكم.`;
       if (typeof sendWhatsAppNotification === "function") {
         sendWhatsAppNotification(phone, msg, "PROCUREMENT");
@@ -7141,12 +7177,12 @@
           sectionHint,
           shifts: state.shifts,
           staff: state.staff,
-          fallbackPhone: state.waTargetPhone || "966505610803",
+          fallbackPhone: state.waTargetPhone || "",
           nowDate: new Date()
         });
       }
       return {
-        targetPhones: [normalizeWhatsAppPhoneClient(state.waTargetPhone || "966505610803")],
+        targetPhones: [normalizeWhatsAppPhoneClient(state.waTargetPhone || "")].filter(Boolean),
         routeSummaryAr: "المسؤول الرئيسي",
         matchedOnDuty: []
       };
@@ -7157,7 +7193,7 @@
       const recipients = options.explicitPhone
         ? [normalizeWhatsAppPhoneClient(options.explicitPhone)]
         : route.targetPhones;
-      const phone = recipients[0] || normalizeWhatsAppPhoneClient(state.waTargetPhone || "966505610803");
+      const phone = recipients[0] || normalizeWhatsAppPhoneClient(state.waTargetPhone || "");
       const enrichedMessage = `${message}\n\n📍 التوجيه التلقائي: ${route.routeSummaryAr}`;
       const fallbackWaUrl = buildClientWaMeLink(phone, title, enrichedMessage);
 
@@ -8390,8 +8426,9 @@
         try {
           const res = await fetch(CLOUD_API, {
             method: "POST",
+            credentials: "same-origin",
             signal: controller.signal,
-            headers: { "Content-Type": "application/json" },
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({
               action: "ai_analyze",
               mode: "reagent_box",
@@ -9775,8 +9812,9 @@
         const compressed = await compressImageForAI(file, 1280, 0.84);
         const res = await fetch(CLOUD_API, {
           method: "POST",
+          credentials: "same-origin",
           signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "device_photo",
@@ -10294,7 +10332,8 @@
       try {
         const res = await fetch(CLOUD_API, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "chat",
@@ -10711,7 +10750,8 @@
         const fridgesSummary = state.fridges.map(f => `${f.name}: ${f.temp} (النطاق: ${f.range})`).join(" ، ");
         const res = await fetch(CLOUD_API, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "chat",
@@ -11107,7 +11147,8 @@
       try {
         const res = await fetch(CLOUD_API, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "chat",
@@ -11229,8 +11270,9 @@
         const compressed = await compressImageForAI(file, 1400, 0.85);
         const res = await fetch(CLOUD_API, {
           method: "POST",
+          credentials: "same-origin",
           signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "schedule_photo",
@@ -11785,7 +11827,8 @@
       try {
         const res = await fetch(CLOUD_API, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "chat",
@@ -12261,11 +12304,25 @@
         if (passInp) passInp.value = "";
         if (data.token) {
           sessionStorage.setItem("technolab_session_token_v1", data.token);
+          try { localStorage.setItem("technolab_session_token_v1", data.token); } catch {}
         }
         if (data.adminToken) {
           sessionStorage.setItem("technolab_admin_token_v1", data.adminToken);
+          try { localStorage.setItem("technolab_admin_token_v1", data.adminToken); } catch {}
         } else {
           sessionStorage.removeItem("technolab_admin_token_v1");
+          try { localStorage.removeItem("technolab_admin_token_v1"); } catch {}
+        }
+        if (data.refreshToken) {
+          try {
+            localStorage.setItem("technolab_persistent_session_v2", JSON.stringify({
+              refreshToken: data.refreshToken,
+              deviceSessionId: data.deviceSessionId || "",
+              expiresAt: data.expiresAt || "",
+              emp_id,
+              provider: data.provider || "password"
+            }));
+          } catch {}
         }
         const found = state.staff.find(s => normalizeDigits(s.emp_id) === emp_id) || data.user;
         switchActiveAccount(found.name || data.user.name, found.emp_id || emp_id, found.role || data.user.role, true);
@@ -12622,12 +12679,14 @@
         e.target.reset();
         toggleForgotPasswordPanel(false);
 
-        const adminStaff = state.staff.find((s) => normalizeDigits(s.emp_id) === "32726");
-        if (adminStaff) {
-          switchActiveAccount(adminStaff.name, "32726", "admin", true);
-          broadcastAuthStatusToParent();
-          closeModal("identityModal");
-        }
+        const adminStaff = state.staff.find((s) => normalizeDigits(s.emp_id) === "32726") || {
+          name: "Jamal Asiri",
+          emp_id: "32726",
+          role: "admin"
+        };
+        switchActiveAccount(adminStaff.name, "32726", "admin", true);
+        broadcastAuthStatusToParent();
+        closeModal("identityModal");
         if (typeof showToast === "function") {
           showToast("✅ تم استرداد حساب الأدمن (32726) وتعيين كلمة المرور الجديدة بنجاح!", "fa-shield-halved text-emerald-400", 5000);
         }
@@ -13116,7 +13175,7 @@
       const pCount = Array.isArray(h.photos) ? h.photos.length : 0;
       const photoNote = pCount > 0 ? `\n📷 *المرفقات:* ${pCount} صور موثّقة داخل التطبيق` : "";
       const text = `📋 *ملاحظة تسليم شفت — مستشفى الحياة أبها*\n👤 *الموظف:* ${h.user}\n📝 *الملاحظة:* ${h.text}${photoNote}\n🕒 *الوقت:* ${h.time || "اليوم"}\n🌐 Technolabs.online`;
-      const phone = normalizeWhatsAppPhoneClient(state.waTargetPhone || "966505610803");
+      const phone = normalizeWhatsAppPhoneClient(state.waTargetPhone || "");
       const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
       window.open(waUrl, "_blank");
       if (typeof triggerWhatsAppAlert === "function") {
@@ -13225,7 +13284,7 @@
       if (poIdx < 0 || !window.TechnoLabAutomation) return;
       const po = state.purchaseOrders[poIdx];
       const msg = window.TechnoLabAutomation.buildSupplierPoWhatsAppMessage(po);
-      const supPhone = normalizeWhatsAppPhoneClient(po.supplierPhone || "966505610803");
+      const supPhone = normalizeWhatsAppPhoneClient(po.supplierPhone || state.waTargetPhone || "");
       const waUrl = `https://wa.me/${supPhone}?text=${encodeURIComponent(msg)}`;
       window.open(waUrl, "_blank");
       await runPoLifecycleAction(poId, "MARK_DISPATCHED");
@@ -13751,7 +13810,7 @@
               <i class="fa-solid fa-circle-check text-emerald-600"></i>
               <span>تم تنفيذ الأمر الذكي بنجاح داخل النظام:</span>
             </div>
-            <div class="whitespace-pre-line text-xs">${localActions.join("\n")}</div>
+            <div class="whitespace-pre-line text-xs">${tlEsc(localActions.join("\n"))}</div>
           </div>`;
         if (typeof showToast === "function") {
           showToast("🤖 نفذ المساعد الذكي أمرك المباشر بنجاح!", "fa-robot text-amber-300", 3000);
@@ -13776,7 +13835,8 @@
 
         const res = await fetch(CLOUD_API, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "ai_autopilot",
@@ -13943,7 +14003,7 @@
                 const prevArchive = Array.isArray(state.deletedArchive) ? state.deletedArchive : [];
                 const prevDispense = Array.isArray(state.dispenseHistory) ? state.dispenseHistory : [];
                 const prevAlertDate = state.lastScheduledAlertDate || "";
-                const prevWaPhone = state.waTargetPhone || "966505610803";
+                const prevWaPhone = state.waTargetPhone || "";
                 const prevBloodUnits = Array.isArray(state.bloodBankUnits) ? state.bloodBankUnits : [];
                 const prevOnBoard = Array.isArray(state.onBoardVials) ? state.onBoardVials : [];
                 const prevSafety = Array.isArray(state.safetyChecks) ? state.safetyChecks : [];
@@ -13953,7 +14013,7 @@
                 const prevKitAnalytics = (state.kitAnalytics && typeof state.kitAnalytics === "object") ? state.kitAnalytics : { reportedTests: {}, qcRepeats: {} };
                 const prevSignatures = (state.signatures && typeof state.signatures === "object") ? state.signatures : { lot: {} };
                 state = data;
-                if (state.staff.length < 17) state.staff = ALL_STAFF_DEFAULT;
+                if (!Array.isArray(state.staff)) state.staff = [];
                 const serverPasswords = (state.staffPasswords && typeof state.staffPasswords === "object") ? state.staffPasswords : {};
                 state.staffPasswords = { ...prevPasswords, ...serverPasswords };
                 const serverCatalog = (state.barcodeCatalog && typeof state.barcodeCatalog === "object") ? state.barcodeCatalog : {};
@@ -16299,7 +16359,8 @@ const BASE_CAP_TEA_MASTER_DB = [
 
     function onSmartPinInput(pinValue) {
       const cleanPin = normalizeDigits(pinValue);
-      const found = state.staff.find(s => normalizeDigits(s.emp_id) === cleanPin);
+      const authed = isUserAuthenticated();
+      const found = authed ? state.staff.find(s => normalizeDigits(s.emp_id) === cleanPin) : null;
 
       const nameEl = document.getElementById("smartPinDetectedName");
       const secEl = document.getElementById("smartPinDetectedSection");
@@ -16309,10 +16370,10 @@ const BASE_CAP_TEA_MASTER_DB = [
       if (found) {
         const guaranteedRole = resolveGuaranteedRole(found.name, found.emp_id, found.role);
         const posTitle = OFFICIAL_POSITION_TITLES[guaranteedRole] || OFFICIAL_POSITION_TITLES.staff;
-        const permsCount = guaranteedRole === "admin" ? 11 : (found.permissions ? found.permissions.length : (DEFAULT_ROLE_PERMS[guaranteedRole]?.length || 2));
+        const permsCount = guaranteedRole === "admin" ? 12 : (found.permissions ? found.permissions.length : (DEFAULT_ROLE_PERMS[guaranteedRole]?.length || 2));
 
         if (nameEl) nameEl.textContent = `${found.name} (#${found.emp_id})`;
-        if (secEl) secEl.textContent = `القسم: ${found.section} | الجوال: ${found.phone} | الصلاحيات الممنوحة: (${permsCount}/11)`;
+        if (secEl) secEl.textContent = `القسم: ${found.section} | الصلاحيات الممنوحة: (${permsCount}/12)`;
         if (badgeEl) {
           badgeEl.textContent = posTitle.split(" — ")[0];
           badgeEl.className = guaranteedRole === "admin"
@@ -17614,7 +17675,7 @@ const BASE_CAP_TEA_MASTER_DB = [
           `🛡️ المشرف: ${q.supervisorApprovedBy || 'قيد الانتظار'}\n` +
           `🏛️ المدير: ${q.directorApprovedBy || 'قيد الانتظار'}\n` +
           `📌 الحالة: ${q.status === 'fully_approved' ? 'معتمد نهائياً ✓' : 'قيد الاعتماد'}\n` +
-          `🌐 Technolabs.online | إشعار مباشر لـ جمال عسيري (0505610803)`
+          `🌐 Technolabs.online | إشعار مباشر لإدارة الجودة`
         );
 
         const wgStatus = q.westgardStatus || "ACCEPT";
@@ -18434,6 +18495,22 @@ const BASE_CAP_TEA_MASTER_DB = [
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "TECHNOLAB_THEME_SYNC" && (msg.theme === "dark" || msg.theme === "light")) {
         applyEmbeddedTheme(msg.theme, false);
+      } else if (msg.type === "TECHNOLAB_RESTORE_SESSION" && msg.emp_id) {
+        applyRestoredPersistentSession(msg);
+      } else if (msg.type === "TECHNOLAB_EMPLOYEE_OAUTH_RESULT") {
+        if (msg.ok && msg.emp_id) {
+          applyRestoredPersistentSession(msg);
+          closeModal("identityModal");
+          if (typeof showToast === "function") {
+            showToast(`✓ تم تسجيل الدخول عبر ${msg.provider === "apple" ? "Apple" : "Google"} وحفظ الجلسة على جوالك`, "fa-circle-check text-emerald-400", 4000);
+          }
+        } else if (msg.error) {
+          const errBox = document.getElementById("loginErrorBox");
+          if (errBox) {
+            errBox.textContent = String(msg.error);
+            errBox.classList.remove("hidden");
+          }
+        }
       } else if (msg.type === "TECHNOLAB_GOVERNANCE_SYNC" && msg.effective) {
         window.__effectiveGovernance = msg.effective;
         applyGovernanceToLabUI();
@@ -18732,6 +18809,92 @@ const BASE_CAP_TEA_MASTER_DB = [
       lb.classList.add("hidden");
       lb.classList.remove("flex");
     }
+
+    function applyRestoredPersistentSession(payload) {
+      if (!payload || !payload.emp_id) return;
+      const empId = String(payload.emp_id).trim();
+      const role = empId === "32726" ? "admin" : String(payload.role || "staff").trim();
+      const name = String(payload.name || empId).trim();
+      if (payload.token) {
+        try { sessionStorage.setItem("technolab_session_token_v1", payload.token); } catch {}
+        try { localStorage.setItem("technolab_session_token_v1", payload.token); } catch {}
+      }
+      if (empId === "32726" && payload.adminToken) {
+        try { sessionStorage.setItem("technolab_admin_token_v1", payload.adminToken); } catch {}
+        try { localStorage.setItem("technolab_admin_token_v1", payload.adminToken); } catch {}
+      }
+      if (payload.refreshToken) {
+        try {
+          localStorage.setItem("technolab_persistent_session_v2", JSON.stringify({
+            refreshToken: payload.refreshToken,
+            emp_id: empId,
+            provider: payload.provider || "password"
+          }));
+        } catch {}
+      }
+      const snap = JSON.stringify({ emp_id: empId, name, role, provider: payload.provider || "password", authenticatedAt: Date.now() });
+      try { sessionStorage.setItem(AUTH_SESSION_KEY, snap); } catch {}
+      try { localStorage.setItem(AUTH_SESSION_KEY, snap); } catch {}
+      if (!state.staff.some(s => String(s.emp_id).trim() === empId)) {
+        state.staff.push({ emp_id: empId, name, role, section: "", permissions: role === "admin" ? DEFAULT_ROLE_PERMS.admin : DEFAULT_ROLE_PERMS.staff });
+      }
+      applyAuthenticatedSessionToState();
+      if (typeof closeModal === "function") {
+        const m = document.getElementById("identityModal");
+        if (m) { m.classList.add("hidden"); m.classList.remove("flex"); }
+      }
+      renderAll();
+      if (typeof syncWithCloud === "function") {
+        void syncWithCloud(true, false);
+      }
+    }
+
+    function triggerEmployeeOAuthLogin(provider) {
+      const targetProvider = provider === "apple" ? "apple" : "google";
+      const errBox = document.getElementById("loginErrorBox");
+      if (errBox) { errBox.textContent = ""; errBox.classList.add("hidden"); }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          type: "TECHNOLAB_EMPLOYEE_OAUTH_REQUEST",
+          provider: targetProvider,
+          requestId: "oauth_" + Date.now()
+        }, window.location.origin);
+        return;
+      }
+      window.location.href = "/?oauth=" + encodeURIComponent(targetProvider);
+    }
+
+    // Standalone auto-restore persistent session via /api/auth/refresh cookie/token
+    (async function autoRestorePersistentSession() {
+      if (window.parent && window.parent !== window) return;
+      if (isUserAuthenticated()) return;
+      let storedRefresh = "";
+      try {
+        const pr = JSON.parse(localStorage.getItem("technolab_persistent_session_v2") || "{}");
+        storedRefresh = String(pr?.refreshToken || "");
+      } catch {}
+      try {
+        const res = await fetch("/api/auth/refresh", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: Object.assign({ "Content-Type": "application/json" }, storedRefresh ? { "x-refresh-token": storedRefresh } : {}),
+          body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {})
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.success && data.emp_id) {
+          applyRestoredPersistentSession({
+            emp_id: data.emp_id,
+            name: data.user?.name || data.emp_id,
+            role: data.user?.role || "staff",
+            provider: data.provider || "password",
+            token: data.token,
+            adminToken: data.adminToken,
+            refreshToken: data.refreshToken
+          });
+        }
+      } catch {}
+    })();
   </script>
 </body>
 </html>

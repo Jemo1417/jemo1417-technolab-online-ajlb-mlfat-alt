@@ -2,6 +2,11 @@
 // Shift Handover Photo Sanitization, Admin Token HMAC-SHA256, and KV/D1 persistence.
 // Pure Web Standard APIs only (zero Node.js built-ins).
 
+import { buildCorsHeaders, resolveAllowedCorsOrigin } from "../../shared/corsConfig";
+import { computeSha256Hex } from "../../shared/sha256Seal";
+
+export { buildCorsHeaders, resolveAllowedCorsOrigin };
+
 export interface EdgeEnv {
   TECHNOLAB_KV?: {
     get(key: string): Promise<string | null>;
@@ -20,70 +25,35 @@ export interface EdgeEnv {
   GEMINI_API_KEY?: string;
   ADMIN_SESSION_SECRET?: string;
   ADMIN_INITIAL_PASSWORD?: string;
+  ADMIN_OWNER_EMAIL?: string;
   ALLOW_EMP_ID_INITIAL_PASSWORD?: string;
+  APPLE_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_ID?: string;
+  FIREBASE_PROJECT_ID?: string;
   ENVIRONMENT?: string;
-}
-
-const ALLOWED_CORS_ORIGINS = new Set<string>([
-  "https://technolabs.online",
-  "https://www.technolabs.online",
-  "https://technolabs-online.pages.dev",
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-  "http://localhost:8788",
-  "http://127.0.0.1:8788",
-]);
-
-export function resolveAllowedCorsOrigin(request?: Request): string {
-  const origin = request?.headers.get("origin")?.trim() || "";
-  if (!origin) return "";
-  if (ALLOWED_CORS_ORIGINS.has(origin)) return origin;
-  try {
-    const parsed = new URL(origin);
-    if (
-      parsed.protocol === "https:" &&
-      (parsed.hostname.endsWith(".technolabs.online") ||
-        parsed.hostname.endsWith(".technolabs-online.pages.dev"))
-    ) {
-      return origin;
-    }
-  } catch {}
-  return "";
-}
-
-export function buildCorsHeaders(
-  request?: Request,
-  methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-): Record<string, string> {
-  const allowedOrigin = resolveAllowedCorsOrigin(request);
-  const headers: Record<string, string> = {
-    "Access-Control-Allow-Methods": methods,
-    "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Admin-Token, X-Session-Token, If-None-Match",
-    "Access-Control-Expose-Headers": "ETag, X-State-Hash",
-    Vary: "Origin",
-  };
-  if (allowedOrigin) {
-    headers["Access-Control-Allow-Origin"] = allowedOrigin;
-    headers["Access-Control-Allow-Credentials"] = "true";
-  }
-  return headers;
 }
 
 export const EDGE_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, X-Admin-Token, X-Session-Token, If-None-Match",
+    "Content-Type, Authorization, X-Admin-Token, X-Session-Token, X-Refresh-Token, If-None-Match",
   "Access-Control-Expose-Headers": "ETag, X-State-Hash",
   Vary: "Origin",
 };
 
 export const DEFAULT_ADMIN_EMP_ID = "32726";
+export const DEFAULT_EDGE_REFRESH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+export const DEFAULT_EDGE_ACCESS_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const ADMIN_ONLY_STATE_KEYS = new Set<string>([
   "staffPasswords",
   "_explicitPasswordResetEmpId",
   "_explicitClearArchive",
+  "_oauthLinks",
+  "_deviceSessions",
+  "_tokenVersions",
+  "_syncChanges",
+  "_stateVersion",
   "accessGovernance",
   "adminControls",
   "deletedArchive",
@@ -552,21 +522,203 @@ export function parseEdgeCookies(cookieHeader: string | null): Record<string, st
 
 export function buildSessionCookieList(
   request: Request,
-  tokens: { sessionToken?: string; adminToken?: string; clear?: boolean }
+  tokens: { sessionToken?: string; adminToken?: string; refreshToken?: string; clear?: boolean }
 ): string[] {
   const isHttps = request.url.startsWith("https://");
   const base = `; HttpOnly; SameSite=Lax; Path=/${isHttps ? "; Secure" : ""}`;
   if (tokens.clear) {
-    return [`tl_session=; Max-Age=0${base}`, `tl_admin_token=; Max-Age=0${base}`];
+    return [
+      `tl_session=; Max-Age=0${base}`,
+      `tl_admin_token=; Max-Age=0${base}`,
+      `tl_refresh=; Max-Age=0${base}`,
+    ];
   }
   const cookies: string[] = [];
   if (tokens.sessionToken) {
-    cookies.push(`tl_session=${encodeURIComponent(tokens.sessionToken)}; Max-Age=43200${base}`);
+    cookies.push(`tl_session=${encodeURIComponent(tokens.sessionToken)}; Max-Age=86400${base}`);
   }
   if (tokens.adminToken) {
-    cookies.push(`tl_admin_token=${encodeURIComponent(tokens.adminToken)}; Max-Age=43200${base}`);
+    cookies.push(`tl_admin_token=${encodeURIComponent(tokens.adminToken)}; Max-Age=86400${base}`);
+  }
+  if (tokens.refreshToken) {
+    cookies.push(`tl_refresh=${encodeURIComponent(tokens.refreshToken)}; Max-Age=31536000${base}`);
   }
   return cookies;
+}
+
+export interface EdgeDeviceSessionRecord {
+  sessionId: string;
+  empId: string;
+  role: string;
+  provider: "google" | "apple" | "password";
+  tokenHash: string;
+  deviceId: string;
+  deviceName: string;
+  userAgent: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  revoked: boolean;
+}
+
+export interface EdgeOAuthLinkRecord {
+  empId: string;
+  provider: "google" | "apple";
+  sub: string;
+  email: string;
+  displayName: string;
+  linkedAt: string;
+}
+
+function generateEdgeRefreshToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+export async function hashEdgeRefreshToken(token: string): Promise<string> {
+  return computeSha256Hex(String(token || ""));
+}
+
+export async function issueEdgeDeviceSession(
+  existingSessions: unknown,
+  params: {
+    empId: string;
+    role: string;
+    provider: "google" | "apple" | "password";
+    deviceId?: string;
+    deviceName?: string;
+    userAgent?: string;
+  }
+): Promise<{
+  refreshToken: string;
+  session: EdgeDeviceSessionRecord;
+  nextSessions: EdgeDeviceSessionRecord[];
+}> {
+  const nowMs = Date.now();
+  const refreshToken = generateEdgeRefreshToken();
+  const tokenHash = await hashEdgeRefreshToken(refreshToken);
+  const randBytes = new Uint8Array(9);
+  crypto.getRandomValues(randBytes);
+  const cleanEmp = String(params.empId || "").trim();
+  const cleanDeviceId = String(params.deviceId || "").trim().slice(0, 80);
+  const nowIso = new Date(nowMs).toISOString();
+  const session: EdgeDeviceSessionRecord = {
+    sessionId: `dev_${bytesToHex(randBytes)}`,
+    empId: cleanEmp,
+    role: String(params.role || "staff").trim() || "staff",
+    provider: params.provider,
+    tokenHash,
+    deviceId: cleanDeviceId,
+    deviceName: String(params.deviceName || "جهاز موثوق").trim().slice(0, 80),
+    userAgent: String(params.userAgent || "").trim().slice(0, 180),
+    createdAt: nowIso,
+    lastUsedAt: nowIso,
+    expiresAt: new Date(nowMs + DEFAULT_EDGE_REFRESH_TTL_MS).toISOString(),
+    revoked: false,
+  };
+  const list = Array.isArray(existingSessions)
+    ? (existingSessions as EdgeDeviceSessionRecord[]).filter(
+        (s) => s && typeof s === "object" && !s.revoked && Date.parse(s.expiresAt) > nowMs
+      )
+    : [];
+  const filtered = cleanDeviceId
+    ? list.filter((s) => !(s.empId === cleanEmp && s.deviceId === cleanDeviceId))
+    : list;
+  const own = filtered.filter((s) => s.empId === cleanEmp);
+  const others = filtered.filter((s) => s.empId !== cleanEmp);
+  const nextSessions = [session, ...own.slice(0, 9), ...others].slice(0, 200);
+  return { refreshToken, session, nextSessions };
+}
+
+export async function rotateEdgeDeviceSession(
+  existingSessions: unknown,
+  providedRefreshToken: string
+): Promise<{
+  valid: boolean;
+  newRefreshToken?: string;
+  session?: EdgeDeviceSessionRecord;
+  nextSessions: EdgeDeviceSessionRecord[];
+}> {
+  const nowMs = Date.now();
+  const cleanToken = String(providedRefreshToken || "").trim();
+  const list = Array.isArray(existingSessions)
+    ? (existingSessions as EdgeDeviceSessionRecord[]).filter((s) => s && typeof s === "object")
+    : [];
+  if (!cleanToken) return { valid: false, nextSessions: list };
+  const providedHash = await hashEdgeRefreshToken(cleanToken);
+  let matchedIdx = -1;
+  for (let i = 0; i < list.length; i += 1) {
+    const s = list[i];
+    if (!s.revoked && typeof s.tokenHash === "string" && (await timingSafeEqualStr(s.tokenHash, providedHash))) {
+      matchedIdx = i;
+      break;
+    }
+  }
+  if (matchedIdx < 0) return { valid: false, nextSessions: list };
+  const current = list[matchedIdx];
+  if (!Number.isFinite(Date.parse(current.expiresAt)) || Date.parse(current.expiresAt) <= nowMs) {
+    return { valid: false, nextSessions: list.filter((_, i) => i !== matchedIdx) };
+  }
+  const newRefreshToken = generateEdgeRefreshToken();
+  const updated: EdgeDeviceSessionRecord = {
+    ...current,
+    tokenHash: await hashEdgeRefreshToken(newRefreshToken),
+    lastUsedAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(nowMs + DEFAULT_EDGE_REFRESH_TTL_MS).toISOString(),
+  };
+  return {
+    valid: true,
+    newRefreshToken,
+    session: updated,
+    nextSessions: list.map((s, i) => (i === matchedIdx ? updated : s)),
+  };
+}
+
+export function revokeEdgeDeviceSessions(
+  existingSessions: unknown,
+  criteria: { sessionId?: string; empId?: string; tokenHash?: string; allNonAdmin?: boolean }
+): EdgeDeviceSessionRecord[] {
+  const list = Array.isArray(existingSessions)
+    ? (existingSessions as EdgeDeviceSessionRecord[]).filter((s) => s && typeof s === "object")
+    : [];
+  return list.map((s) => {
+    if (criteria.allNonAdmin && s.empId !== DEFAULT_ADMIN_EMP_ID) return { ...s, revoked: true };
+    if (criteria.sessionId && s.sessionId === criteria.sessionId) {
+      if (criteria.empId && s.empId !== criteria.empId) return s;
+      return { ...s, revoked: true };
+    }
+    if (criteria.tokenHash && s.tokenHash === criteria.tokenHash) return { ...s, revoked: true };
+    if (criteria.empId && !criteria.sessionId && s.empId === criteria.empId) return { ...s, revoked: true };
+    return s;
+  });
+}
+
+export function toPublicEdgeDeviceSession(s: EdgeDeviceSessionRecord) {
+  return {
+    sessionId: s.sessionId,
+    empId: s.empId,
+    role: s.role,
+    provider: s.provider,
+    deviceId: s.deviceId,
+    deviceName: s.deviceName,
+    createdAt: s.createdAt,
+    lastUsedAt: s.lastUsedAt,
+    expiresAt: s.expiresAt,
+    revoked: Boolean(s.revoked),
+  };
+}
+
+export function bumpEdgeTokenVersion(rawVersions: unknown, empId: string): Record<string, number> {
+  const map: Record<string, number> =
+    rawVersions && typeof rawVersions === "object"
+      ? { ...(rawVersions as Record<string, number>) }
+      : {};
+  const cleanEmp = String(empId || "").trim();
+  if (cleanEmp) map[cleanEmp] = (Number(map[cleanEmp]) || 0) + 1;
+  return map;
 }
 
 export function attachSetCookies(response: Response, cookies: string[]): Response {
@@ -679,6 +831,10 @@ export function sanitizeMasterStateEdge(
   delete copy.staffPasswords;
   delete copy._explicitPasswordResetEmpId;
   delete copy._explicitClearArchive;
+  delete copy._oauthLinks;
+  delete copy._deviceSessions;
+  delete copy._tokenVersions;
+  delete copy._syncChanges;
   if (!isAdmin) {
     delete copy.deletedArchive;
   } else if (Array.isArray(copy.deletedArchive)) {
@@ -703,7 +859,17 @@ export function stripProtectedEdgePatchKeys(
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(patch)) {
     if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
-    if (k === "staffPasswords" || k === "_explicitPasswordResetEmpId" || k === "_explicitClearArchive") continue;
+    if (
+      k === "staffPasswords" ||
+      k === "_explicitPasswordResetEmpId" ||
+      k === "_explicitClearArchive" ||
+      k === "_oauthLinks" ||
+      k === "_deviceSessions" ||
+      k === "_tokenVersions" ||
+      k === "_syncChanges"
+    ) {
+      continue;
+    }
     if (!isAdmin && (ADMIN_ONLY_STATE_KEYS.has(k) || k === "staff")) continue;
     out[k] = v;
   }

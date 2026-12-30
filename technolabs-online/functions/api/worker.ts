@@ -13,6 +13,7 @@ import {
   verifySessionEdge,
   type EdgeEnv,
 } from "./_governance";
+import { redactClinicalPii, sanitizeAiContextBlock } from "../../shared/piiRedactor";
 
 type Env = EdgeEnv & {
   DB?: EdgeEnv["DB"] & {
@@ -185,6 +186,26 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
     const payload = (await request.json()) as Record<string, unknown>;
 
     if (payload && payload.action === "ai_analyze") {
+      // Edge per-user rate limit (30 AI requests / 10 minutes)
+      if (env.TECHNOLAB_KV) {
+        const bucket = Math.floor(Date.now() / 600_000);
+        const rlKey = `ai_rl:${session.empId}:${bucket}`;
+        const count = Number((await env.TECHNOLAB_KV.get(rlKey)) || "0");
+        if (count >= 30) {
+          return jsonResponse(
+            { error: "تم تجاوز الحد المؤقت لطلبات المساعد الذكي. يرجى المحاولة بعد قليل." },
+            429,
+            request
+          );
+        }
+        await env.TECHNOLAB_KV.put(rlKey, String(count + 1), { expirationTtl: 660 });
+      }
+      if (typeof payload.promptText === "string") {
+        payload.promptText = redactClinicalPii(payload.promptText);
+      }
+      if (payload.liveContext !== undefined) {
+        payload.liveContext = sanitizeAiContextBlock(payload.liveContext, 8000);
+      }
       const isLiveStructuredMode =
         payload.mode === "clinical_live_analysis" || payload.mode === "predictive_procurement_po";
       if (!isLiveStructuredMode) {

@@ -122,3 +122,76 @@ CREATE TABLE IF NOT EXISTS capa_logs (
   status TEXT DEFAULT 'مغلق ومعتمد ✓',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ============================================================================
+-- TechnoLabs v2 Relational Tables (Auth, OAuth Links, Persistent Sessions, Clinical v2)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS staff_credentials (
+  emp_id TEXT PRIMARY KEY,
+  password_hash TEXT NOT NULL,
+  token_version INTEGER DEFAULT 1,
+  must_change_password INTEGER DEFAULT 0,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS staff_oauth_links (
+  provider TEXT NOT NULL,
+  provider_sub TEXT NOT NULL,
+  emp_id TEXT NOT NULL,
+  email TEXT,
+  display_name TEXT,
+  linked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (provider, provider_sub)
+);
+
+CREATE TABLE IF NOT EXISTS device_sessions (
+  session_id TEXT PRIMARY KEY,
+  emp_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  provider TEXT DEFAULT 'password',
+  token_hash TEXT UNIQUE NOT NULL,
+  device_id TEXT,
+  device_name TEXT,
+  user_agent TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  last_used_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  expires_at TEXT NOT NULL,
+  revoked INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS critical_results (
+  id TEXT PRIMARY KEY,
+  patient_ref TEXT,
+  test_name TEXT NOT NULL,
+  result_value TEXT NOT NULL,
+  department TEXT,
+  notified_to TEXT,
+  read_back_by TEXT,
+  read_back_at TEXT,
+  sla_seconds INTEGER,
+  status TEXT DEFAULT 'pending',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS cold_chain_readings (
+  id TEXT PRIMARY KEY,
+  fridge_id TEXT NOT NULL,
+  fridge_name TEXT NOT NULL,
+  temp_c REAL NOT NULL,
+  min_c REAL NOT NULL,
+  max_c REAL NOT NULL,
+  in_range INTEGER DEFAULT 1,
+  recorded_by TEXT,
+  recorded_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sync_changes (
+  cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  actor_emp_id TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

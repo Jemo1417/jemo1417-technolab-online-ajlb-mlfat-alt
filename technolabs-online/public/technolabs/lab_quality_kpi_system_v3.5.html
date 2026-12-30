@@ -670,6 +670,17 @@
       return DEFAULT_LAB_KPIS;
     }
 
+    function getKpiAuthHeaders(extra) {
+      const headers = Object.assign({ "Content-Type": "application/json" }, extra || {});
+      try {
+        const st = sessionStorage.getItem("technolab_session_token_v1") || localStorage.getItem("technolab_session_token_v1") || "";
+        const at = sessionStorage.getItem("technolab_admin_token_v1") || "";
+        if (st) headers["x-session-token"] = st;
+        if (at) headers["x-admin-token"] = at;
+      } catch {}
+      return headers;
+    }
+
     function saveKpiList(list) {
       localStorage.setItem("technolabs_kpis_v35", JSON.stringify(list));
       try {
@@ -679,7 +690,8 @@
           localStorage.setItem("technolab_v8_ai_master", JSON.stringify(master));
           fetch(CLOUD_API, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            headers: getKpiAuthHeaders(),
             body: JSON.stringify({ ...master, activeUser: { name: "Synced", emp_id: "", email: "", role: "staff", permissions: [] } })
           }).catch(() => {});
         }
@@ -1161,7 +1173,8 @@
       try {
         const res = await fetch(CLOUD_API, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getKpiAuthHeaders(),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "chat",
@@ -1185,7 +1198,8 @@
       try {
         const res = await fetch(CLOUD_API, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getKpiAuthHeaders(),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "chat",

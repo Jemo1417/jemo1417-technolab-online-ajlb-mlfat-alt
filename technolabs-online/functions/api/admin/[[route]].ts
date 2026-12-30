@@ -2,6 +2,7 @@ import {
   attachSetCookies,
   buildCorsHeaders,
   buildSessionCookieList,
+  bumpEdgeTokenVersion,
   checkEdgeLoginLockout,
   clearEdgeLoginFailures,
   computeAccreditationReadinessEdge,
@@ -13,6 +14,7 @@ import {
   normalizeGovernanceEdge,
   readMasterStateEdge,
   recordEdgeLoginFailure,
+  revokeEdgeDeviceSessions,
   signAdminTokenEdge,
   signUserSessionEdge,
   verifyAdminTokenEdge,
@@ -309,6 +311,18 @@ export const onRequest = async (context: {
       return jsonResponse({ success: false, error: "لا يمكن إنهاء جلسة الأدمن الرئيسي (32726)." }, 400, request);
     }
     const revokeAll = targetEmpId === "ALL" || targetEmpId === "ALL_NON_ADMIN";
+    const master = await readMasterStateEdge(env);
+    const nextDeviceSessions = revokeEdgeDeviceSessions(master._deviceSessions, {
+      ...(revokeAll ? { allNonAdmin: true } : { empId: targetEmpId }),
+    });
+    const nextTokenVersions = revokeAll
+      ? master._tokenVersions
+      : bumpEdgeTokenVersion(master._tokenVersions, targetEmpId);
+    await writeMasterStateEdge(env, {
+      ...master,
+      _deviceSessions: nextDeviceSessions,
+      _tokenVersions: nextTokenVersions,
+    });
     let remaining: Array<Record<string, unknown>> = [];
     if (env.TECHNOLAB_KV) {
       const raw = await env.TECHNOLAB_KV.get("active_sessions_v1");
@@ -326,6 +340,29 @@ export const onRequest = async (context: {
       }
     }
     return jsonResponse({ success: true, delivered: 0, sessions: remaining }, 200, request);
+  }
+
+  // 8b. POST /api/admin/archive/restore (Edge parity with Express)
+  if (route === "archive/restore" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const archiveId = String(body.archiveId || "").trim();
+    const master = await readMasterStateEdge(env);
+    const archive = Array.isArray(master.deletedArchive)
+      ? [...(master.deletedArchive as Array<Record<string, unknown>>)]
+      : [];
+    const idx = archive.findIndex((a) => String(a?.archiveId || "") === archiveId);
+    if (idx < 0) {
+      return jsonResponse({ success: false, error: "العنصر غير موجود في الأرشيف." }, 404, request);
+    }
+    const [entry] = archive.splice(idx, 1);
+    const category = String(entry?.category || "");
+    const data = entry?.data;
+    const nextState: Record<string, unknown> = { ...master, deletedArchive: archive };
+    if (data && typeof data === "object" && Array.isArray(master[category])) {
+      nextState[category] = [data, ...(master[category] as unknown[])];
+    }
+    await writeMasterStateEdge(env, nextState);
+    return jsonResponse({ success: true, restored: entry, deletedArchive: archive }, 200, request);
   }
 
   // 9. POST /api/admin/ai-executive-brief (API key sent via header)

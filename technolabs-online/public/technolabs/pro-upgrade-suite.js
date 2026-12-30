@@ -1222,7 +1222,8 @@
     try {
       var res = await fetch("/api/worker", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: getSuiteAuthHeaders(),
         body: JSON.stringify({
           action: "ai_analyze",
           mode: "clinical_live_analysis",
@@ -1422,7 +1423,8 @@
     try {
       var res = await fetch("/api/worker", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: getSuiteAuthHeaders(),
         body: JSON.stringify({
           action: "ai_analyze",
           mode: "predictive_procurement_po",
@@ -1550,7 +1552,8 @@
       try {
         var res = await fetch("/api/worker", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: getSuiteAuthHeaders(),
           body: JSON.stringify({
             action: "ai_analyze",
             mode: "reagent_box",
@@ -2024,10 +2027,23 @@
     });
   }
 
+  function getSuiteAuthHeaders(extra) {
+    var headers = Object.assign({ "Content-Type": "application/json" }, extra || {});
+    try {
+      var st = window.sessionStorage.getItem("technolab_session_token_v1") || window.localStorage.getItem("technolab_session_token_v1") || "";
+      var at = window.sessionStorage.getItem("technolab_admin_token_v1") || "";
+      if (st) headers["x-session-token"] = st;
+      if (at) headers["x-admin-token"] = at;
+    } catch (e) {}
+    return headers;
+  }
+
   // =========================================================================
   // 7. MOBILE THUMB-ZONE BOTTOM NAV BAR & MORE BOTTOM SHEET
   // =========================================================================
   function ensureMobileBottomNav() {
+    // Prevent duplicate bottom nav when embedded inside the unified React shell
+    if (document.body.classList.contains("tl-embedded") || window.self !== window.top) return;
     if (document.getElementById("tlMobileBottomNav")) return;
 
     var nav = document.createElement("nav");

@@ -3,6 +3,19 @@
   "name": "نعم اكمل التعقيم وابدأ في تطوير",
   "createdAt": "2026-12-30T18:09:21.799Z",
   "filename": "f6ad6747-f143-4efb-9b4a-7ae3029030a5.json",
-  "geminiStarted": false,
-  "messages": []
+  "geminiStarted": true,
+  "messages": [
+    {
+      "id": "83975b64-2e1a-453a-8d8b-da5e4f9b128c",
+      "role": "user",
+      "content": "نعم اكمل التعقيم وابدأ في تطوير v2 والمزايا الجديدة و ارغب في جعل الموظفين يسجلون دخول ب Apple او google مره واحدة ومن ثم تحفظ الجلسه في جواله بحيث انه لا يحتاج الى تسجيل الدخول مره ثانيه وارجع افحص التطبيق والموقع لسد الثغرات ولحذف الاكواد المكرره الي ما منها فايدة وتأكد ان لا تحذف او تعطل اي ميزة في التطبيق",
+      "status": "pending",
+      "model": "gemini-pro-orchestrator-neon",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-30T18:09:24.235Z",
+      "sender": "ios",
+      "is_cancelled": false
+    }
+  ]
 }

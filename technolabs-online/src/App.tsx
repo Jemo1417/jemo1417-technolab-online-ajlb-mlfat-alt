@@ -1,6 +1,22 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import { getSessionAuthHeaders } from "./lib/authHeaders";
-import { CheckCircle2, Loader2, Lock, MessageSquare, ShieldAlert } from "lucide-react";
+import {
+  clearPersistentSession,
+  getSessionAuthHeaders,
+  readStoredAdminToken,
+  readStoredAuthSnapshot,
+  readStoredRefreshToken,
+  readStoredSessionToken,
+  restoreOrRefreshSession,
+  type ActiveAuthSnapshot,
+} from "./lib/authHeaders";
+import {
+  consumePendingOAuthRedirect,
+  startEmployeeOAuthSignIn,
+  type EmployeeOAuthProvider,
+  type OAuthExchangeResult,
+} from "./lib/employeeAuth";
+import { CheckCircle2, Loader2, Lock, LogIn, MessageSquare, ShieldAlert } from "lucide-react";
+import { EmployeeAuthModal } from "./components/EmployeeAuthModal";
 import { GeminiChatDrawer, type ChatRole } from "./components/GeminiChatDrawer";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { OfflineIndicator } from "./components/OfflineIndicator";
@@ -66,40 +82,6 @@ import {
 
 const TAB_ITEMS = WORKSPACE_TAB_ITEMS;
 
-interface ActiveAuthSnapshot {
-  authenticated: boolean;
-  emp_id: string;
-  name: string;
-  role: string;
-  isJamalAdmin: boolean;
-}
-
-function readStoredAuthSnapshot(): ActiveAuthSnapshot {
-  try {
-    const raw = window.sessionStorage.getItem("technolab_auth_session_v1");
-    if (!raw) return { authenticated: false, emp_id: "", name: "", role: "guest", isJamalAdmin: false };
-    const parsed = JSON.parse(raw) as { emp_id?: string; name?: string; role?: string };
-    const empId = String(parsed?.emp_id || "").trim();
-    return {
-      authenticated: Boolean(empId),
-      emp_id: empId,
-      name: String(parsed?.name || "").trim(),
-      role: String(parsed?.role || (empId === "32726" ? "admin" : "staff")).trim(),
-      isJamalAdmin: empId === "32726",
-    };
-  } catch {
-    return { authenticated: false, emp_id: "", name: "", role: "guest", isJamalAdmin: false };
-  }
-}
-
-function readStoredAdminToken(): string {
-  try {
-    return window.sessionStorage.getItem("technolab_admin_token_v1") || "";
-  } catch {
-    return "";
-  }
-}
-
 export default function App() {
   const isEmbeddedCriticalTrends =
     typeof window !== "undefined" &&
@@ -150,6 +132,8 @@ function AppShell() {
   const [githubUser, setGithubUser] = useState<{ login: string; name: string | null; avatarUrl: string } | null>(null);
   const [authUser, setAuthUser] = useState<ActiveAuthSnapshot>(() => readStoredAuthSnapshot());
   const [adminToken, setAdminToken] = useState<string>(() => readStoredAdminToken());
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [pendingOAuthLink, setPendingOAuthLink] = useState<OAuthExchangeResult | null>(null);
   const [effectiveAccess, setEffectiveAccess] = useState<EffectiveUserAccess | null>(null);
   const [ackingBroadcast, setAckingBroadcast] = useState(false);
   const [revokedNotice, setRevokedNotice] = useState<string>("");
@@ -260,6 +244,62 @@ function AppShell() {
       // Non-fatal frame messaging error
     }
   }, []);
+
+  const pushSessionToIframe = useCallback(
+    (snapshot: ActiveAuthSnapshot, tokenOverride?: string, adminTokenOverride?: string) => {
+      if (!snapshot.authenticated || !snapshot.emp_id) return;
+      try {
+        technolabsFrameRef.current?.contentWindow?.postMessage(
+          {
+            type: "TECHNOLAB_RESTORE_SESSION",
+            emp_id: snapshot.emp_id,
+            name: snapshot.name || snapshot.emp_id,
+            role: snapshot.role || "staff",
+            provider: snapshot.provider || "password",
+            token: tokenOverride || readStoredSessionToken(),
+            adminToken: snapshot.isJamalAdmin ? adminTokenOverride || readStoredAdminToken() : "",
+            refreshToken: readStoredRefreshToken(),
+          },
+          window.location.origin
+        );
+      } catch {
+        // Non-fatal frame messaging error
+      }
+    },
+    []
+  );
+
+  // One-time Apple / Google redirect completion + automatic persistent mobile session restoration
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const redirectResult = await consumePendingOAuthRedirect();
+      if (cancelled) return;
+      if (redirectResult?.needsAccountLink) {
+        setPendingOAuthLink(redirectResult);
+        setAuthModalOpen(true);
+        return;
+      }
+      if (redirectResult?.success && redirectResult.snapshot) {
+        setAuthUser(redirectResult.snapshot);
+        setAdminToken(redirectResult.adminToken || "");
+        setRevokedNotice("");
+        pushSessionToIframe(redirectResult.snapshot, redirectResult.token, redirectResult.adminToken);
+        return;
+      }
+
+      const restored = await restoreOrRefreshSession();
+      if (cancelled) return;
+      if (restored.restored && restored.snapshot.authenticated) {
+        setAuthUser(restored.snapshot);
+        setAdminToken(restored.adminToken);
+        pushSessionToIframe(restored.snapshot, restored.token, restored.adminToken);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pushSessionToIframe]);
 
   const pushDriveStatusToIframe = useCallback((targetWindow?: Window | null) => {
     const info = getDriveConnectionInfo();
@@ -438,6 +478,79 @@ function AppShell() {
     checkGithubAuth();
     const onMessage = async (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
+      const msgType = String(event.data?.type || "");
+      const isFromTrustedFrame =
+        event.source === technolabsFrameRef.current?.contentWindow ||
+        event.source === lotFrameRef.current?.contentWindow;
+      const sensitiveTypes = new Set([
+        "TECHNOLAB_AUTH_STATUS",
+        "TECHNOLAB_OPEN_ADMIN_DRIVE",
+        "TECHNOLAB_DRIVE_CONNECT",
+        "TECHNOLAB_DRIVE_DISCONNECT",
+        "TECHNOLAB_DRIVE_UPLOAD_REPORT_PDF",
+        "TECHNOLAB_REQUEST_OWNER_GOOGLE_ID_TOKEN",
+        "TECHNOLAB_EMPLOYEE_OAUTH_REQUEST",
+      ]);
+      if (sensitiveTypes.has(msgType) && !isFromTrustedFrame) return;
+
+      if (msgType === "TECHNOLAB_EMPLOYEE_OAUTH_REQUEST") {
+        const provider: EmployeeOAuthProvider =
+          event.data?.provider === "apple" ? "apple" : "google";
+        const replyWindow = event.source as Window | null;
+        const requestId = event.data?.requestId || null;
+        const res = await startEmployeeOAuthSignIn(provider);
+        if (res.redirecting) return;
+        if (res.needsAccountLink) {
+          setPendingOAuthLink(res);
+          setAuthModalOpen(true);
+          replyWindow?.postMessage(
+            {
+              type: "TECHNOLAB_EMPLOYEE_OAUTH_RESULT",
+              ok: false,
+              needsAccountLink: true,
+              provider,
+              requestId,
+            },
+            window.location.origin
+          );
+          return;
+        }
+        if (res.success && res.snapshot) {
+          setAuthUser(res.snapshot);
+          setAdminToken(res.adminToken || "");
+          setRevokedNotice("");
+          void refreshEffectiveAccess(res.snapshot.emp_id, res.snapshot.role);
+          pushSessionToIframe(res.snapshot, res.token, res.adminToken);
+          replyWindow?.postMessage(
+            {
+              type: "TECHNOLAB_EMPLOYEE_OAUTH_RESULT",
+              ok: true,
+              provider,
+              requestId,
+              emp_id: res.snapshot.emp_id,
+              name: res.snapshot.name,
+              role: res.snapshot.role,
+              token: res.token,
+              adminToken: res.adminToken || "",
+              refreshToken: readStoredRefreshToken(),
+            },
+            window.location.origin
+          );
+          return;
+        }
+        replyWindow?.postMessage(
+          {
+            type: "TECHNOLAB_EMPLOYEE_OAUTH_RESULT",
+            ok: false,
+            provider,
+            requestId,
+            error: res.error || "تعذر تسجيل الدخول عبر Apple / Google.",
+          },
+          window.location.origin
+        );
+        return;
+      }
+
       if (event.data?.type === "TECHNOLAB_THEME_SYNC") {
         const incoming = normalizeThemeMode(event.data.theme);
         if (incoming && incoming !== themeRef.current) {
@@ -491,13 +604,12 @@ function AppShell() {
               window.sessionStorage.setItem("technolab_session_token_v1", incomingSessionToken);
             } catch {}
           } else if (!authed) {
-            try {
-              window.sessionStorage.removeItem("technolab_session_token_v1");
-            } catch {}
+            clearPersistentSession();
           }
           setAdminToken("");
           try {
             window.sessionStorage.removeItem("technolab_admin_token_v1");
+            window.localStorage.removeItem("technolab_admin_token_v1");
           } catch {}
         }
       } else if (event.data?.type === "TECHNOLAB_REQUEST_NOTIFICATIONS") {
@@ -891,6 +1003,27 @@ function AppShell() {
             </button>
           )}
           <ThemeToggle theme={theme} onToggle={handleToggleTheme} />
+          {!authUser.authenticated ? (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="h-9 px-2.5 sm:px-3 rounded-lg bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">دخول Apple / Google</span>
+              <span className="sm:hidden">دخول</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => selectWorkspaceTab("settings")}
+              title={`مسجّل الدخول: ${authUser.name || authUser.emp_id}`}
+              className="hidden sm:flex h-9 px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span className="max-w-[110px] truncate">{authUser.name || authUser.emp_id}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => selectWorkspaceTab("settings")}
@@ -956,6 +1089,9 @@ function AppShell() {
               onLoad={() => {
                 pushGovernanceToIframe(effectiveAccess);
                 pushThemeToIframes(themeRef.current);
+                if (authUserRef.current.authenticated) {
+                  pushSessionToIframe(authUserRef.current);
+                }
               }}
               title="TechnoLabs v3.5 Pro Clinical Laboratory Suite"
               src="/technolabs/?embedded=1"
@@ -1120,6 +1256,24 @@ function AppShell() {
           onSelectFeature={handleSelectWelcomeFeature}
         />
       )}
+
+      <EmployeeAuthModal
+        open={authModalOpen}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setPendingOAuthLink(null);
+        }}
+        initialPendingLink={pendingOAuthLink}
+        onAuthenticated={(result) => {
+          if (result.snapshot) {
+            setAuthUser(result.snapshot);
+            setAdminToken(result.adminToken || "");
+            setRevokedNotice("");
+            void refreshEffectiveAccess(result.snapshot.emp_id, result.snapshot.role);
+            pushSessionToIframe(result.snapshot, result.token, result.adminToken);
+          }
+        }}
+      />
     </div>
   );
 }

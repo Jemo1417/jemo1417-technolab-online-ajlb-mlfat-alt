@@ -1,9 +1,11 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAdminAuthHeaders } from "./authHeaders";
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
   type User,
 } from "firebase/auth";
@@ -38,6 +40,10 @@ const DRIVE_FOLDER_NAME = "TechnoLabs Pro - Lab Archive";
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseAuth = getAuth(firebaseApp);
 const auth = firebaseAuth;
+
+if (typeof window !== "undefined") {
+  void setPersistence(auth, browserLocalPersistence).catch(() => {});
+}
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
@@ -99,7 +105,21 @@ export function getDriveAccessToken(): string | null {
 }
 
 export async function signOutGoogleDrive(): Promise<void> {
+  const tokenToRevoke = cachedAccessToken;
   cachedAccessToken = null;
+  if (tokenToRevoke) {
+    try {
+      await fetch(
+        `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        }
+      );
+    } catch {
+      // Best-effort revocation
+    }
+  }
   await auth.signOut();
 }
 

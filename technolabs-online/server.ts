@@ -48,17 +48,29 @@ import {
 } from "./server/adminTurboCore.ts";
 import {
   AuthRateLimiter,
+  bumpTokenVersion,
   createUserSessionToken,
   hashPassword,
+  hashRefreshToken,
   isPasswordHash,
+  issueDeviceSession,
+  makeOAuthLinkKey,
   migratePlaintextPasswords,
   resolveSessionSecret,
+  revokeDeviceSessions,
+  rotateDeviceSession,
   sanitizeMasterStateForClient,
   stripAdminOnlyPatchKeys,
+  toPublicDeviceSession,
   verifyPasswordHash,
   verifyUserSessionToken,
+  type DeviceSessionRecord,
+  type OAuthLinkRecord,
   type VerifiedUserSession,
 } from "./server/authSecurity.ts";
+import { verifyOAuthIdToken } from "./shared/oauthVerifier.ts";
+import { createApiV2Router } from "./server/apiV2.ts";
+import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
 import {
   AdminRecoveryStore,
   DEFAULT_OWNER_ADMIN_EMAIL,
@@ -140,16 +152,16 @@ async function startServer() {
 
   const defaultCsp = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://accounts.google.com https://maps.googleapis.com https://cdnjs.cloudflare.com",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://accounts.google.com https://appleid.cdn-apple.com https://maps.googleapis.com https://cdnjs.cloudflare.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
     "font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com",
-    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://appleid.apple.com https://oauth2.googleapis.com https://api.github.com",
+    "frame-src 'self' https://accounts.google.com https://appleid.apple.com https://*.firebaseapp.com",
     "frame-ancestors 'self'",
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self'",
+    "form-action 'self' https://appleid.apple.com",
   ].join("; ");
 
   app.use((req, res, next) => {
@@ -281,20 +293,22 @@ async function startServer() {
   const setSessionCookies = (
     res: express.Response,
     req: express.Request,
-    tokens: { sessionToken?: string; adminToken?: string }
+    tokens: { sessionToken?: string; adminToken?: string; refreshToken?: string }
   ) => {
     const baseOpts = {
       httpOnly: true,
       sameSite: "lax" as const,
       secure: isSecureRequest(req),
       path: "/",
-      maxAge: 12 * 60 * 60 * 1000,
     };
     if (tokens.sessionToken) {
-      res.cookie("tl_session", tokens.sessionToken, baseOpts);
+      res.cookie("tl_session", tokens.sessionToken, { ...baseOpts, maxAge: 24 * 60 * 60 * 1000 });
     }
     if (tokens.adminToken) {
-      res.cookie("tl_admin_token", tokens.adminToken, baseOpts);
+      res.cookie("tl_admin_token", tokens.adminToken, { ...baseOpts, maxAge: 24 * 60 * 60 * 1000 });
+    }
+    if (tokens.refreshToken) {
+      res.cookie("tl_refresh", tokens.refreshToken, { ...baseOpts, maxAge: 365 * 24 * 60 * 60 * 1000 });
     }
   };
 
@@ -307,6 +321,7 @@ async function startServer() {
     };
     res.clearCookie("tl_session", baseOpts);
     res.clearCookie("tl_admin_token", baseOpts);
+    res.clearCookie("tl_refresh", baseOpts);
   };
 
   const extractSession = (req: express.Request): VerifiedUserSession => {
@@ -474,14 +489,36 @@ async function startServer() {
         saveMasterState({ ...masterState, staffPasswords: savedPwds }, { trustedAdmin: true });
       }
       authRateLimiter.clearKey(rateKey);
+      const rememberDevice = req.body?.rememberDevice !== false;
+      const issued = rememberDevice
+        ? issueDeviceSession(masterState._deviceSessions, {
+            empId: DEFAULT_ADMIN_EMP_ID,
+            role: "admin",
+            provider: "password",
+            deviceId: typeof req.body?.deviceId === "string" ? req.body.deviceId : undefined,
+            deviceName: typeof req.body?.deviceName === "string" ? req.body.deviceName : undefined,
+            userAgent: String(req.headers["user-agent"] || ""),
+          })
+        : null;
+      if (issued) {
+        saveMasterState(
+          { ...masterState, staffPasswords: savedPwds, _deviceSessions: issued.nextSessions },
+          { trustedAdmin: true }
+        );
+      }
       const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
       const adminToken = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
-      setSessionCookies(res, req, { sessionToken, adminToken });
+      setSessionCookies(res, req, {
+        sessionToken,
+        adminToken,
+        refreshToken: issued?.refreshToken,
+      });
       const controls = normalizeAdminControls(masterState.adminControls);
       return res.json({
         success: true,
         token: sessionToken,
         adminToken,
+        ...(issued ? { refreshToken: issued.refreshToken, deviceSessionId: issued.session.sessionId, expiresAt: issued.session.expiresAt } : {}),
         emp_id: DEFAULT_ADMIN_EMP_ID,
         controls,
         mustChangePassword: false,
@@ -553,11 +590,29 @@ async function startServer() {
 
     authRateLimiter.clearKey(rateKey);
     const resolvedRole = matched.role && matched.role !== "admin" ? matched.role : "staff";
+    const rememberDevice = req.body?.rememberDevice !== false;
+    const issued = rememberDevice
+      ? issueDeviceSession(masterState._deviceSessions, {
+          empId,
+          role: resolvedRole,
+          provider: "password",
+          deviceId: typeof req.body?.deviceId === "string" ? req.body.deviceId : undefined,
+          deviceName: typeof req.body?.deviceName === "string" ? req.body.deviceName : undefined,
+          userAgent: String(req.headers["user-agent"] || ""),
+        })
+      : null;
+    if (issued) {
+      saveMasterState(
+        { ...masterState, staffPasswords: savedPwds, _deviceSessions: issued.nextSessions },
+        { trustedAdmin: true }
+      );
+    }
     const sessionToken = createUserSessionToken(empId, resolvedRole, ADMIN_TOKEN_SECRET);
-    setSessionCookies(res, req, { sessionToken });
+    setSessionCookies(res, req, { sessionToken, refreshToken: issued?.refreshToken });
     return res.json({
       success: true,
       token: sessionToken,
+      ...(issued ? { refreshToken: issued.refreshToken, deviceSessionId: issued.session.sessionId, expiresAt: issued.session.expiresAt } : {}),
       emp_id: empId,
       mustChangePassword: mustChangePassword || effective.forcePasswordChange,
       user: {
@@ -570,10 +625,312 @@ async function startServer() {
     });
   });
 
-  app.post("/api/auth/logout", (req, res) => {
+  // One-Time Apple / Google Sign-In + Persistent 365-Day Mobile Device Session
+  const handleOAuthLogin = async (req: express.Request, res: express.Response) => {
+    const rateKey = `oauth:${getClientIp(req)}`;
+    const lock = authRateLimiter.isLocked(rateKey);
+    if (lock.locked) {
+      return res.status(429).json({
+        success: false,
+        retryAfterSec: lock.retryAfterSec,
+        error: "تم إيقاف محاولات الدخول مؤقتاً.",
+      });
+    }
+
+    const idToken = String(req.body?.idToken || "").trim();
+    const expectedProvider =
+      req.body?.provider === "apple" || req.body?.provider === "google"
+        ? req.body.provider
+        : undefined;
+
+    if (!idToken) {
+      return res.status(400).json({ success: false, error: "رمز التحقق من Apple أو Google مفقود." });
+    }
+
+    const identity = await verifyOAuthIdToken(idToken, {
+      expectedProvider,
+      firebaseProjectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+      googleClientIds: [process.env.GOOGLE_OAUTH_CLIENT_ID || "", firebaseConfig.oAuthClientId].filter(Boolean),
+      appleClientIds: [process.env.APPLE_CLIENT_ID || ""].filter(Boolean),
+    });
+
+    if (!identity.valid || !identity.provider || !identity.sub) {
+      authRateLimiter.checkAndRecordFailure(rateKey, 10, 10 * 60 * 1000);
+      return res.status(401).json({
+        success: false,
+        error: "تعذر التحقق من هوية Apple أو Google. يرجى المحاولة مرة أخرى.",
+      });
+    }
+
+    const db = readStoredDatabase();
+    const masterState = (db.master_state || {}) as Record<string, unknown>;
+    const staffList = Array.isArray(masterState.staff) ? (masterState.staff as StaffMemberRecord[]) : [];
+    const oauthLinks: Record<string, OAuthLinkRecord> =
+      masterState._oauthLinks && typeof masterState._oauthLinks === "object"
+        ? { ...(masterState._oauthLinks as Record<string, OAuthLinkRecord>) }
+        : {};
+    const linkKey = makeOAuthLinkKey(identity.provider, identity.sub);
+
+    let resolvedEmpId = oauthLinks[linkKey]?.empId || "";
+    let linkedNow = false;
+
+    if (!resolvedEmpId && identity.email && identity.emailVerified) {
+      const ownerEmail = (process.env.ADMIN_OWNER_EMAIL || "").trim().toLowerCase();
+      if (ownerEmail && identity.email === ownerEmail) {
+        resolvedEmpId = DEFAULT_ADMIN_EMP_ID;
+      } else {
+        const emailMatch = staffList.find(
+          (s) => String(s.email || "").trim().toLowerCase() === identity.email && s.email !== "-"
+        );
+        if (emailMatch?.emp_id) resolvedEmpId = String(emailMatch.emp_id).trim();
+      }
+      if (resolvedEmpId) {
+        oauthLinks[linkKey] = {
+          empId: resolvedEmpId,
+          provider: identity.provider,
+          sub: identity.sub,
+          email: identity.email,
+          displayName: identity.name || "",
+          linkedAt: new Date().toISOString(),
+        };
+        linkedNow = true;
+      }
+    }
+
+    if (!resolvedEmpId) {
+      const linkEmpId = String(req.body?.linkEmpId || "").trim();
+      const linkPassword = String(req.body?.linkPassword || "").trim();
+      if (!linkEmpId || !linkPassword) {
+        return res.json({
+          success: false,
+          needsAccountLink: true,
+          provider: identity.provider,
+          email: identity.email || "",
+          displayName: identity.name || "",
+        });
+      }
+      let credsOk = false;
+      const savedPwds =
+        masterState.staffPasswords && typeof masterState.staffPasswords === "object"
+          ? (masterState.staffPasswords as Record<string, string>)
+          : {};
+      if (linkEmpId === DEFAULT_ADMIN_EMP_ID) {
+        credsOk = verifyAdminPassword(masterState, linkEmpId, linkPassword, process.env);
+      } else {
+        const member = staffList.find((s) => String(s.emp_id || "").trim() === linkEmpId);
+        if (member) {
+          const stored = savedPwds[linkEmpId];
+          if (typeof stored === "string" && stored.trim()) {
+            credsOk = verifyPasswordHash(linkPassword, stored).valid;
+          } else if (process.env.ALLOW_EMP_ID_INITIAL_PASSWORD !== "false") {
+            credsOk = verifyPasswordHash(linkPassword, linkEmpId).valid;
+          }
+        }
+      }
+      if (!credsOk) {
+        authRateLimiter.checkAndRecordFailure(`link:${getClientIp(req)}:${linkEmpId}`, 5, 15 * 60 * 1000);
+        return res.status(401).json({
+          success: false,
+          error: "الرقم الوظيفي أو كلمة المرور غير صحيحة لربط الحساب.",
+        });
+      }
+      resolvedEmpId = linkEmpId;
+      oauthLinks[linkKey] = {
+        empId: resolvedEmpId,
+        provider: identity.provider,
+        sub: identity.sub,
+        email: identity.email || "",
+        displayName: identity.name || "",
+        linkedAt: new Date().toISOString(),
+      };
+      linkedNow = true;
+    }
+
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === resolvedEmpId);
+    const isAdmin = resolvedEmpId === DEFAULT_ADMIN_EMP_ID;
+    const role = isAdmin ? "admin" : matched?.role && matched.role !== "admin" ? matched.role : "staff";
+
+    if (!isAdmin) {
+      const eff = resolveEffectiveUserAccess(masterState.accessGovernance, {
+        emp_id: resolvedEmpId,
+        role,
+        section: matched?.section || "",
+      });
+      if (eff.suspended) {
+        return res.status(403).json({ success: false, error: "تم إيقاف هذا الحساب مؤقتاً بواسطة مدير النظام." });
+      }
+      if (eff.maintenanceBlocked) {
+        return res.status(503).json({ success: false, error: eff.maintenanceMessage });
+      }
+    }
+
+    const issued = issueDeviceSession(masterState._deviceSessions, {
+      empId: resolvedEmpId,
+      role,
+      provider: identity.provider,
+      deviceId: typeof req.body?.deviceId === "string" ? req.body.deviceId : undefined,
+      deviceName: typeof req.body?.deviceName === "string" ? req.body.deviceName : undefined,
+      userAgent: String(req.headers["user-agent"] || ""),
+    });
+    saveMasterState(
+      {
+        ...masterState,
+        _deviceSessions: issued.nextSessions,
+        ...(linkedNow ? { _oauthLinks: oauthLinks } : {}),
+      },
+      { trustedAdmin: true }
+    );
+    authRateLimiter.clearKey(rateKey);
+
+    const sessionToken = createUserSessionToken(resolvedEmpId, role, ADMIN_TOKEN_SECRET);
+    const adminToken = isAdmin ? createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET) : undefined;
+    setSessionCookies(res, req, { sessionToken, adminToken, refreshToken: issued.refreshToken });
+
+    return res.json({
+      success: true,
+      token: sessionToken,
+      ...(adminToken ? { adminToken } : {}),
+      refreshToken: issued.refreshToken,
+      deviceSessionId: issued.session.sessionId,
+      expiresAt: issued.session.expiresAt,
+      provider: identity.provider,
+      linkedNow,
+      emp_id: resolvedEmpId,
+      user: {
+        emp_id: resolvedEmpId,
+        name: matched?.name || (isAdmin ? "Jamal Asiri" : resolvedEmpId),
+        role,
+        section: matched?.section || (isAdmin ? "QUALITY" : ""),
+        permissions: Array.isArray(matched?.permissions)
+          ? matched.permissions
+          : isAdmin
+            ? DEFAULT_ROLE_PERMISSIONS.admin
+            : [],
+      },
+    });
+  };
+
+  const handleRefreshSession = (req: express.Request, res: express.Response) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const provided = String(
+      cookies.tl_refresh || req.headers["x-refresh-token"] || req.body?.refreshToken || ""
+    ).trim();
+    if (!provided) {
+      clearSessionCookies(res, req);
+      return res.status(401).json({ success: false, error: "لا توجد جلسة محفوظة لهذا الجهاز." });
+    }
+    const db = readStoredDatabase();
+    const masterState = (db.master_state || {}) as Record<string, unknown>;
+    const rotated = rotateDeviceSession(masterState._deviceSessions, provided);
+    if (!rotated.valid || !rotated.session || !rotated.newRefreshToken) {
+      clearSessionCookies(res, req);
+      return res.status(401).json({ success: false, error: "انتهت الجلسة المحفوظة أو تم إلغاؤها." });
+    }
+    const empId = rotated.session.empId;
+    const isAdmin = empId === DEFAULT_ADMIN_EMP_ID;
+    const staffList = Array.isArray(masterState.staff) ? (masterState.staff as StaffMemberRecord[]) : [];
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+    const role = isAdmin ? "admin" : matched?.role && matched.role !== "admin" ? matched.role : rotated.session.role || "staff";
+
+    if (!isAdmin) {
+      const eff = resolveEffectiveUserAccess(masterState.accessGovernance, {
+        emp_id: empId,
+        role,
+        section: matched?.section || "",
+      });
+      if (eff.suspended) {
+        clearSessionCookies(res, req);
+        return res.status(403).json({ success: false, error: "تم إيقاف هذا الحساب مؤقتاً بواسطة مدير النظام." });
+      }
+      if (eff.maintenanceBlocked) {
+        return res.status(503).json({ success: false, error: eff.maintenanceMessage });
+      }
+    }
+
+    saveMasterState({ ...masterState, _deviceSessions: rotated.nextSessions }, { trustedAdmin: true });
+
+    const sessionToken = createUserSessionToken(empId, role, ADMIN_TOKEN_SECRET);
+    const adminToken = isAdmin ? createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET) : undefined;
+    setSessionCookies(res, req, { sessionToken, adminToken, refreshToken: rotated.newRefreshToken });
+
+    return res.json({
+      success: true,
+      token: sessionToken,
+      ...(adminToken ? { adminToken } : {}),
+      refreshToken: rotated.newRefreshToken,
+      deviceSessionId: rotated.session.sessionId,
+      expiresAt: rotated.session.expiresAt,
+      provider: rotated.session.provider,
+      emp_id: empId,
+      user: {
+        emp_id: empId,
+        name: matched?.name || (isAdmin ? "Jamal Asiri" : empId),
+        role,
+        section: matched?.section || (isAdmin ? "QUALITY" : ""),
+        permissions: Array.isArray(matched?.permissions)
+          ? matched.permissions
+          : isAdmin
+            ? DEFAULT_ROLE_PERMISSIONS.admin
+            : [],
+      },
+    });
+  };
+
+  app.post("/api/auth/oauth", handleOAuthLogin);
+  app.post("/api/auth/refresh", handleRefreshSession);
+
+  const handleListDevices: express.RequestHandler = (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    const db = readStoredDatabase();
+    const masterState = (db.master_state || {}) as Record<string, unknown>;
+    const rawDevices = (Array.isArray(masterState._deviceSessions) ? masterState._deviceSessions : []) as DeviceSessionRecord[];
+    const devices = rawDevices
+      .filter((d) => d && d.empId === sess.empId && !d.revoked)
+      .map(toPublicDeviceSession);
+    const rawLinks =
+      masterState._oauthLinks && typeof masterState._oauthLinks === "object"
+        ? (masterState._oauthLinks as Record<string, OAuthLinkRecord>)
+        : {};
+    const linkedProviders = Object.values(rawLinks)
+      .filter((l) => l && l.empId === sess.empId)
+      .map((l) => ({ provider: l.provider, email: l.email, linkedAt: l.linkedAt }));
+    return res.json({ success: true, devices, linkedProviders });
+  };
+
+  const handleRevokeDevice: express.RequestHandler = (req, res) => {
+    const sess = (req as AuthedRequest).authSession!;
+    const sessionId = String(req.params.sessionId || "").trim();
+    const db = readStoredDatabase();
+    const masterState = (db.master_state || {}) as Record<string, unknown>;
+    const nextSessions = revokeDeviceSessions(masterState._deviceSessions, {
+      sessionId,
+      empId: sess.empId,
+    });
+    saveMasterState({ ...masterState, _deviceSessions: nextSessions }, { trustedAdmin: true });
+    return res.json({ success: true, revokedSessionId: sessionId });
+  };
+
+  const handleLogout: express.RequestHandler = (req, res) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const provided = String(
+      cookies.tl_refresh || req.headers["x-refresh-token"] || req.body?.refreshToken || ""
+    ).trim();
+    if (provided) {
+      const db = readStoredDatabase();
+      if (db.master_state) {
+        const nextSessions = revokeDeviceSessions(db.master_state._deviceSessions, {
+          tokenHash: hashRefreshToken(provided),
+        });
+        saveMasterState({ ...db.master_state, _deviceSessions: nextSessions }, { trustedAdmin: true });
+      }
+    }
     clearSessionCookies(res, req);
     return res.json({ success: true });
-  });
+  };
+
+  app.get("/api/auth/devices", requireSession, handleListDevices);
+  app.delete("/api/auth/devices/:sessionId", requireSession, handleRevokeDevice);
+  app.post("/api/auth/logout", handleLogout);
 
   app.get("/api/auth/me", requireSession, (req, res) => {
     const sess = (req as AuthedRequest).authSession!;
@@ -983,7 +1340,7 @@ async function startServer() {
         });
       }
       try {
-        const decoded = await adminAuth.verifyIdToken(idToken);
+        const decoded = await adminAuth.verifyIdToken(idToken, true);
         const expectedOwnerEmail = (process.env.ADMIN_OWNER_EMAIL || DEFAULT_OWNER_ADMIN_EMAIL)
           .trim()
           .toLowerCase();
@@ -1528,9 +1885,18 @@ async function startServer() {
     const db = readStoredDatabase();
     if (db.master_state) {
       const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
+      const revokeAll = targetEmpId === "ALL_NON_ADMIN" || targetEmpId === "ALL";
+      const nextDeviceSessions = revokeDeviceSessions(db.master_state._deviceSessions, {
+        ...(revokeAll ? { allNonAdmin: true } : { empId: targetEmpId }),
+      });
+      const nextTokenVersions = revokeAll
+        ? db.master_state._tokenVersions
+        : bumpTokenVersion(db.master_state._tokenVersions, targetEmpId);
       saveMasterState(
         {
           ...db.master_state,
+          _deviceSessions: nextDeviceSessions,
+          _tokenVersions: nextTokenVersions,
           auditLogs: [
             {
               user: "Jamal Asiri (32726) [ADMIN]",
@@ -2305,6 +2671,19 @@ async function startServer() {
     const result = await enforceCloudflareSslStrictOnly(domain);
     return res.status(result.ok ? 200 : 400).json(result);
   });
+
+  // 3b. Unified API v2 router (/api/v2/*)
+  app.use(
+    "/api/v2",
+    createApiV2Router({
+      requireSession,
+      handleOAuthLogin,
+      handleRefreshSession,
+      handleLogout,
+      handleListDevices,
+      handleRevokeDevice,
+    })
+  );
 
   // 4. Healthcheck & Deployment Artifacts Inspector (reads actual repository configs)
   app.get("/api/health", (_req, res) => {

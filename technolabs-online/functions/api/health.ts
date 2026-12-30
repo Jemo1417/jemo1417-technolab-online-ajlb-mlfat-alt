@@ -1,6 +1,8 @@
 // Cloudflare Pages Function at /api/health
 // Lightweight edge healthcheck for technolabs.online & GitHub Actions post-deploy probes
 
+import { buildCorsHeaders } from "../../shared/corsConfig";
+
 interface Env {
   TECHNOLAB_KV?: unknown;
   DB?: unknown;
@@ -9,23 +11,19 @@ interface Env {
   SYSTEM_VERSION?: string;
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
-};
+export const onRequestOptions = async (context: { request: Request }) =>
+  new Response(null, { status: 204, headers: buildCorsHeaders(context.request, "GET, OPTIONS") });
 
-export const onRequestOptions = async () => new Response(null, { headers: CORS_HEADERS });
-
-export const onRequestGet = async (context: { env: Env }) => {
-  const { env } = context;
+export const onRequestGet = async (context: { request: Request; env: Env }) => {
+  const { env, request } = context;
   return new Response(
     JSON.stringify({
       ok: true,
       service: "technolabs-online",
       domain: env.CUSTOM_DOMAIN || "technolabs.online",
       runtime: "cloudflare-pages-functions",
-      version: env.SYSTEM_VERSION || "TechnoLabs v3.5 Pro / v2.5 Pro",
+      version: env.SYSTEM_VERSION || "TechnoLabs v4.0 (v2 API) / v3.5 Pro",
+      apiVersions: ["v1", "v2"],
       bindings: {
         kv: Boolean(env.TECHNOLAB_KV),
         d1: Boolean(env.DB),
@@ -35,9 +33,10 @@ export const onRequestGet = async (context: { env: Env }) => {
     }),
     {
       headers: {
-        ...CORS_HEADERS,
+        ...buildCorsHeaders(request, "GET, OPTIONS"),
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
       },
     }
   );
