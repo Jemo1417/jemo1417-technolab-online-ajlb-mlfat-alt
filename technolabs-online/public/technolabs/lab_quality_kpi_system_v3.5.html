@@ -853,10 +853,10 @@
               ${isJamalAdmin ? `<td class="py-2.5 px-2.5 text-center text-slate-500 tabular-nums" dir="ltr">${tlEsc(k.prev ?? '-')}${tlEsc(k.unit)}</td>` : ""}
               <td id="kpiActualCell-${tlEsc(k.id)}" data-kpi-code="${tlEsc(k.code)}" data-threshold-status="${tlEsc(evalRes.status)}" class="py-2.5 px-2.5 text-center transition-colors ${visual.cellClass}">
                 <div class="inline-flex items-center gap-1.5">
-                  <input id="kpiInput-${tlEsc(k.id)}" type="number" step="any" value="${tlEsc(k.actual)}" ${!isAuthed ? "disabled" : ""} oninput="previewKpiThresholdCell('${tlEsc(k.id)}', this.value)" onchange="updateKpiActualValue('${tlEsc(k.id)}', this.value)"
+                  <input id="kpiInput-${tlEsc(k.id)}" type="number" step="any" value="${tlEsc(k.actual)}" ${!isAuthed ? "disabled" : ""} data-kpi-id="${tlEsc(k.id)}" oninput="previewKpiThresholdCell(this.dataset.kpiId, this.value)" onchange="updateKpiActualValue(this.dataset.kpiId, this.value)"
                     aria-label="القراءة الفعلية لمؤشر ${tlEsc(k.code)}"
                     class="w-20 rounded-lg border-2 ${visual.inputClass} px-2 py-1 text-center font-black tabular-nums disabled:opacity-80" dir="ltr" />
-                  <button type="button" ${!isAuthed ? "disabled" : ""} onclick="updateKpiActualValue('${tlEsc(k.id)}', document.getElementById('kpiInput-${tlEsc(k.id)}').value)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[10px] font-black">حفظ ✓</button>
+                  <button type="button" ${!isAuthed ? "disabled" : ""} data-kpi-id="${tlEsc(k.id)}" onclick="updateKpiActualValue(this.dataset.kpiId, document.getElementById('kpiInput-' + this.dataset.kpiId)?.value)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[10px] font-black">حفظ ✓</button>
                 </div>
                 <div id="kpiThresholdIndicator-${tlEsc(k.id)}" class="mt-1 text-[10px] leading-tight tabular-nums ${visual.indicatorClass}">
                   ${tlEsc(visual.indicatorText)}
@@ -867,11 +867,11 @@
                   ${pass
                     ? `<span class="text-[11px] font-black text-emerald-800">✓ محقق للهدف</span>`
                     : evalRes.isSignificantlyBelowTarget
-                      ? `<span class="text-[11px] font-black text-red-800">✖ حرج (-${evalRes.shortfallPct}%) · يحتاج CAPA</span>`
-                      : `<span class="text-[11px] font-black text-amber-800">▲ دون الهدف (-${evalRes.shortfallPct}%)</span>`}
+                      ? `<span class="text-[11px] font-black text-red-800">✖ حرج (-${tlEsc(evalRes.shortfallPct)}%) · يحتاج CAPA</span>`
+                      : `<span class="text-[11px] font-black text-amber-800">▲ دون الهدف (-${tlEsc(evalRes.shortfallPct)}%)</span>`}
                 </td>
                 <td class="py-2.5 px-2.5 text-center no-print">
-                  <button onclick="aiGenerateKpiCapa('${k.id}')" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black shadow">
+                  <button data-kpi-id="${tlEsc(k.id)}" onclick="aiGenerateKpiCapa(this.dataset.kpiId)" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black shadow">
                     🤖 خطة AI
                   </button>
                 </td>
@@ -1045,7 +1045,7 @@
             </div>
             <div class="flex justify-between items-center text-[11px] text-slate-600">
               <span>الفحص المطلوب: <b>${tlEsc(t.test)}</b></span>
-              <button onclick="completeStatSample('${tlEsc(t.id)}')" class="text-emerald-600 hover:underline font-black">✓ تم إصدار النتيجة</button>
+              <button data-stat-id="${tlEsc(t.id)}" onclick="completeStatSample(this.dataset.statId)" class="text-emerald-600 hover:underline font-black">✓ تم إصدار النتيجة</button>
             </div>
             <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
               <div style="width:${pct}%" class="h-full ${pct > 80 ? 'bg-rose-500' : 'bg-emerald-500'}"></div>

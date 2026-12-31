@@ -5564,6 +5564,24 @@
         .replace(/'/g, "&#39;");
     }
 
+    function tlSafeHttpUrl(url) {
+      const raw = String(url == null ? "" : url).trim();
+      if (!raw) return "";
+      try {
+        const parsed = new URL(raw, window.location.origin);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+          return tlEsc(parsed.href);
+        }
+      } catch {}
+      return "";
+    }
+
+    function tlSafeImageDataUrl(url) {
+      const raw = String(url == null ? "" : url).trim();
+      if (!/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(raw)) return "";
+      return raw.replace(/\s+/g, "");
+    }
+
     function getAuthHeaders(extra) {
       const headers = Object.assign({}, extra || {});
       try {
@@ -6811,9 +6829,10 @@
         error: "rounded-2xl p-3.5 border border-rose-300 bg-rose-50 text-rose-900 text-xs font-bold flex flex-wrap items-center justify-between gap-2"
       };
       box.className = tones[tone] || tones.warn;
+      const safeWaUrl = tlSafeHttpUrl(waUrl);
       box.innerHTML = `
         <span>${htmlText}</span>
-        ${waUrl ? `<a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs inline-flex items-center gap-1.5 shadow"><i class="fa-brands fa-whatsapp"></i> إرسال مباشر بواتساب الآن ↗</a>` : ""}
+        ${safeWaUrl ? `<a href="${safeWaUrl}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs inline-flex items-center gap-1.5 shadow"><i class="fa-brands fa-whatsapp"></i> إرسال مباشر بواتساب الآن ↗</a>` : ""}
       `;
     }
 
@@ -6886,7 +6905,7 @@
           return;
         }
         tbody.innerHTML = visibleLogs.map(l => {
-          const waUrl = l.waMeUrl || buildClientWaMeLink(l.recipientPhone, l.title, l.message);
+          const waUrl = tlSafeHttpUrl(l.waMeUrl || buildClientWaMeLink(l.recipientPhone, l.title, l.message));
           const statusBadge = l.status === "SENT"
             ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">تم الإرسال الآلي ✓</span>`
             : l.status === "FAILED"
@@ -6894,20 +6913,20 @@
             : `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800">جاهز للإرسال المباشر 📱</span>`;
           return `
             <tr class="hover:bg-slate-50 transition">
-              <td class="p-3 font-mono text-[11px] text-slate-500">${new Date(l.timestamp).toLocaleString("en-GB")}</td>
-              <td class="p-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">${escapeHtmlWa(l.category)}</span></td>
-              <td class="p-3 font-bold text-slate-800">${escapeHtmlWa(l.title)}</td>
+              <td class="p-3 font-mono text-[11px] text-slate-500">${tlEsc(new Date(l.timestamp).toLocaleString("en-GB"))}</td>
+              <td class="p-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">${tlEsc(l.category)}</span></td>
+              <td class="p-3 font-bold text-slate-800">${tlEsc(l.title)}</td>
               <td class="p-3 text-slate-600 whitespace-pre-wrap">
-                <div>${escapeHtmlWa(l.message)}</div>
-                ${l.apiResponse ? `<div class="text-[10px] text-slate-400 mt-1">${escapeHtmlWa(l.apiResponse)}</div>` : ""}
+                <div>${tlEsc(l.message)}</div>
+                ${l.apiResponse ? `<div class="text-[10px] text-slate-400 mt-1">${tlEsc(l.apiResponse)}</div>` : ""}
               </td>
               <td class="p-3 space-y-1.5">
                 <div>${statusBadge}</div>
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px] inline-flex items-center gap-1 shadow-xs">
+                  ${waUrl ? `<a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px] inline-flex items-center gap-1 shadow-xs">
                     <i class="fa-brands fa-whatsapp"></i> إرسال بواتساب ↗
-                  </a>
-                  <button type="button" onclick="retryWhatsAppLog('${escapeHtmlWa(l.id)}')" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[10px]">
+                  </a>` : ""}
+                  <button type="button" data-wa-id="${tlEsc(l.id)}" onclick="retryWhatsAppLog(this.dataset.waId)" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[10px]">
                     إعادة المحاولة
                   </button>
                 </div>
@@ -7312,7 +7331,7 @@
               <span>مهام بداية الشفت والتنبيهات الذكية (${doneCount}/${data.tasks.length})</span>
             </div>
             <div class="text-[11px] text-slate-500 font-semibold font-mono tabular-nums">
-              ${data.shiftWindow.labelAr} · المناوبون المستلمون: ${onDutyNames}
+              ${tlEsc(data.shiftWindow.labelAr)} · المناوبون المستلمون: ${tlEsc(onDutyNames)}
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -7329,10 +7348,10 @@
             const isChecked = doneList.includes(t.id);
             return `
               <label class="p-2.5 rounded-xl border cursor-pointer transition flex items-start gap-2 ${isChecked ? "bg-emerald-50/70 border-emerald-200" : "bg-slate-50/70 border-slate-200 hover:border-sky-300"}">
-                <input type="checkbox" ${isChecked ? "checked" : ""} onchange="toggleShiftChecklistItem('${t.id}')" class="mt-0.5 w-4 h-4 accent-emerald-600 shrink-0" />
+                <input type="checkbox" ${isChecked ? "checked" : ""} data-checklist-id="${tlEsc(t.id)}" onchange="toggleShiftChecklistItem(this.dataset.checklistId)" class="mt-0.5 w-4 h-4 accent-emerald-600 shrink-0" />
                 <div class="min-w-0">
-                  <div class="font-black ${isChecked ? "line-through text-emerald-800" : "text-slate-800"}">${t.title}</div>
-                  <div class="text-[10px] text-slate-500 font-semibold mt-0.5">${t.autoHint}</div>
+                  <div class="font-black ${isChecked ? "line-through text-emerald-800" : "text-slate-800"}">${tlEsc(t.title)}</div>
+                  <div class="text-[10px] text-slate-500 font-semibold mt-0.5">${tlEsc(t.autoHint)}</div>
                 </div>
               </label>`;
           }).join("")}
@@ -7553,7 +7572,7 @@
           const topList = plan.slice(0, 4).map(p => {
             const stockoutTxt = p.daysUntilStockout !== null ? `نفاذ خلال ${p.daysUntilStockout} يوم` : `الرصيد ${p.labTotal}`;
             const expTxt = p.daysUntilExpiry !== null && p.daysUntilExpiry <= 30 ? (p.daysUntilExpiry < 0 ? "منتهي!" : `صلاحية ${p.daysUntilExpiry}ي`) : "";
-            return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-amber-200 font-bold text-slate-800">${p.name} (${stockoutTxt}${expTxt ? " • " + expTxt : ""}) → طلب ${p.recommendedOrderCartridges} كارتلج</span>`;
+            return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-amber-200 font-bold text-slate-800">${tlEsc(p.name)} (${tlEsc(stockoutTxt)}${expTxt ? " • " + tlEsc(expTxt) : ""}) → طلب ${Number(p.recommendedOrderCartridges) || 0} كارتلج</span>`;
           }).join(" ");
           banner.classList.remove("hidden");
           banner.innerHTML = `
@@ -7677,24 +7696,25 @@
               ? "bg-amber-50 text-amber-900 border-amber-300"
               : "bg-white text-slate-800 border-indigo-200";
             const barCls = ev.status === "EXPIRED" ? "bg-rose-600" : ev.status === "EXPIRING_SOON" ? "bg-amber-500" : "bg-indigo-600";
+            const vialIdNum = Number(v.id) || 0;
             return `
               <div class="p-3 rounded-xl border ${borderCls} space-y-1.5">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
-                    <div class="font-black truncate">${v.reagentName}</div>
-                    <div class="text-[10px] opacity-80 font-mono tabular-nums">${v.device || "Analyzer"} · Lot: ${v.lot || "-"} · فُتح: ${v.openedAt}</div>
+                    <div class="font-black truncate">${tlEsc(v.reagentName)}</div>
+                    <div class="text-[10px] opacity-80 font-mono tabular-nums">${tlEsc(v.device || "Analyzer")} · Lot: ${tlEsc(v.lot || "-")} · فُتح: ${tlEsc(v.openedAt)}</div>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
-                    <button type="button" onclick="openThermalLabelPreview({ title: ${JSON.stringify(v.reagentName).replace(/"/g, '&quot;')}, company: ${JSON.stringify(v.device || 'Analyzer').replace(/"/g, '&quot;')}, device: ${JSON.stringify(v.device || 'On-Board').replace(/"/g, '&quot;')}, lot: ${JSON.stringify(v.lot || '-').replace(/"/g, '&quot;')}, openedAt: ${JSON.stringify(v.openedAt || '').replace(/"/g, '&quot;')}, onBoardExpiry: ${JSON.stringify(ev.expiresAt || '').replace(/"/g, '&quot;')}, barcode: ${JSON.stringify(v.lot || 'ONBOARD').replace(/"/g, '&quot;')}, operator: ${JSON.stringify(v.openedBy || state.activeUser?.name || 'Lab').replace(/"/g, '&quot;')} })" class="text-slate-600 hover:text-sky-700 px-1.5 text-xs font-black" title="طباعة ملصق ثبات على الجهاز">🏷️</button>
-                    <button onclick="requirePermission('manage_inventory', () => removeOnBoardVial(${v.id}))" class="text-rose-500 hover:text-rose-700 px-1.5 shrink-0 font-black" title="إنهاء / إزالة العبوة">✕</button>
+                    <button type="button" onclick="openThermalLabelForOnBoard(${vialIdNum})" class="text-slate-600 hover:text-sky-700 px-1.5 text-xs font-black" title="طباعة ملصق ثبات على الجهاز">🏷️</button>
+                    <button onclick="requirePermission('manage_inventory', () => removeOnBoardVial(${vialIdNum}))" class="text-rose-500 hover:text-rose-700 px-1.5 shrink-0 font-black" title="إنهاء / إزالة العبوة">✕</button>
                   </div>
                 </div>
                 <div class="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
-                  <div class="h-full ${barCls}" style="width: ${pct}%"></div>
+                  <div class="h-full ${barCls}" style="width: ${Math.max(0, Math.min(100, Number(pct) || 0))}%"></div>
                 </div>
                 <div class="flex items-center justify-between text-[11px] font-black font-mono tabular-nums">
-                  <span>${ev.labelAr}</span>
-                  <span>${v.stabilityDays || 28}d max</span>
+                  <span>${tlEsc(ev.labelAr)}</span>
+                  <span>${Number(v.stabilityDays) || 28}d max</span>
                 </div>
               </div>`;
           }).join("")}
@@ -7755,16 +7775,16 @@
             ${activeRows.map(r => `
               <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                 <div class="flex justify-between items-center font-black text-slate-800">
-                  <span class="truncate">${r.name}</span>
-                  <span class="text-sky-700 shrink-0">${r.utilizationPct}%</span>
+                  <span class="truncate">${tlEsc(r.name)}</span>
+                  <span class="text-sky-700 shrink-0">${Number(r.utilizationPct) || 0}%</span>
                 </div>
-                <div class="text-slate-500 font-bold">مصروف: ${r.dispensedCarts} × ${r.testsPerKit} = <b>${r.expectedTests}</b> فحص</div>
+                <div class="text-slate-500 font-bold">مصروف: ${Number(r.dispensedCarts) || 0} × ${Number(r.testsPerKit) || 0} = <b>${Number(r.expectedTests) || 0}</b> فحص</div>
                 <div class="grid grid-cols-2 gap-1.5">
                   <label class="text-[10px] font-bold text-slate-600">فحوصات مرضى:
-                    <input type="number" min="0" value="${r.reportedTests}" onchange="updateReportedTestsCount('${r.name.replace(/'/g, "\\'")}', this.value)" class="w-full mt-0.5 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center font-black" />
+                    <input type="number" min="0" value="${Number(r.reportedTests) || 0}" data-reagent-name="${tlEsc(r.name)}" onchange="updateReportedTestsCount(this.dataset.reagentName, this.value)" class="w-full mt-0.5 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center font-black" />
                   </label>
                   <label class="text-[10px] font-bold text-slate-600">إعادة QC/Cal:
-                    <input type="number" min="0" value="${r.qcRepeats}" onchange="updateQcRepeatsCount('${r.name.replace(/'/g, "\\'")}', this.value)" class="w-full mt-0.5 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center font-black" />
+                    <input type="number" min="0" value="${Number(r.qcRepeats) || 0}" data-reagent-name="${tlEsc(r.name)}" onchange="updateQcRepeatsCount(this.dataset.reagentName, this.value)" class="w-full mt-0.5 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center font-black" />
                   </label>
                 </div>
               </div>
@@ -7816,27 +7836,28 @@
           if (fefo.rankedLots.length > 1) {
             fefoBadge = fefo.isUsingOldestLot
               ? `<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-black">🥇 أولوية الصرف (FEFO — الأقدم صلاحية)</span>`
-              : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black">⚠️ توجد تشغيلة أقدم (${fefo.bestLot?.lot || "-"}) للصرف أولاً</span>`;
+              : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black">⚠️ توجد تشغيلة أقدم (${tlEsc(fefo.bestLot?.lot || "-")}) للصرف أولاً</span>`;
           }
         }
+        const itemIdNum = Number(item.id) || 0;
         return `
           <div class="bg-white rounded-3xl p-5 shadow-sm border ${isLow ? 'border-red-300' : 'border-slate-100'} space-y-3">
             <div class="flex justify-between items-start gap-2">
               <div>
                 <div class="flex items-center gap-2 flex-wrap">
-                  <h4 class="font-black text-base text-slate-800">${item.name}</h4>
+                  <h4 class="font-black text-base text-slate-800">${tlEsc(item.name)}</h4>
                   ${isLow
                     ? `<span class="px-2.5 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-black">⚠️ قارب على النفاذ (${labQty} كارتلج)</span>`
                     : `<span class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">متوفر</span>`}
                   ${fefoBadge}
                   ${forecastBadges}
                 </div>
-                <p class="text-[11px] text-slate-500">${item.category} | ${item.company} | باركود: ${item.barcode} | Lot: ${item.lot} | الصلاحية: ${item.expiry} | ${item.tests_per_kit || 100} فحص/كيت${forecast && forecast.avgDailyUsage > 0 ? ` | معدل الصرف: ${forecast.avgDailyUsage}/يوم` : ""}</p>
+                <p class="text-[11px] text-slate-500">${tlEsc(item.category)} | ${tlEsc(item.company)} | باركود: ${tlEsc(item.barcode)} | Lot: ${tlEsc(item.lot)} | الصلاحية: ${tlEsc(item.expiry)} | ${Number(item.tests_per_kit) || 100} فحص/كيت${forecast && forecast.avgDailyUsage > 0 ? ` | معدل الصرف: ${tlEsc(forecast.avgDailyUsage)}/يوم` : ""}</p>
               </div>
               <div class="flex items-center gap-1 shrink-0">
-                <button type="button" onclick="openThermalLabelForInventory(${item.id})" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-black" title="طباعة ملصق حراري للمحلول">🏷️ ملصق</button>
-                <button onclick="requirePermission('manage_inventory', () => openReagentOnBoard(${item.id}))" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-black" title="فتح على الجهاز وتتبع الثبات (${item.onboard_days || 28} يوم)">⏳ فتح على الجهاز</button>
-                <button onclick="requirePermission('manage_inventory', () => deleteInventoryItem(${item.id}))" class="text-red-500 hover:bg-red-50 w-7 h-7 rounded-lg"><i class="fa-solid fa-trash-can"></i></button>
+                <button type="button" onclick="openThermalLabelForInventory(${itemIdNum})" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-black" title="طباعة ملصق حراري للمحلول">🏷️ ملصق</button>
+                <button onclick="requirePermission('manage_inventory', () => openReagentOnBoard(${itemIdNum}))" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-black" title="فتح على الجهاز وتتبع الثبات (${Number(item.onboard_days) || 28} يوم)">⏳ فتح على الجهاز</button>
+                <button onclick="requirePermission('manage_inventory', () => deleteInventoryItem(${itemIdNum}))" class="text-red-500 hover:bg-red-50 w-7 h-7 rounded-lg"><i class="fa-solid fa-trash-can"></i></button>
               </div>
             </div>
 
@@ -7847,8 +7868,8 @@
                   <span>${labQty} كارتلج</span>
                 </div>
                 <div class="flex gap-1.5 pt-1">
-                  <button onclick="requirePermission('manage_inventory', () => changeLabStock(${item.id}, -1))" class="flex-1 py-1 rounded-lg bg-red-500 text-white font-bold">- سحب</button>
-                  <button onclick="requirePermission('manage_inventory', () => changeLabStock(${item.id}, 1))" class="flex-1 py-1 rounded-lg bg-emerald-600 text-white font-bold">+ إضافة</button>
+                  <button onclick="requirePermission('manage_inventory', () => changeLabStock(${itemIdNum}, -1))" class="flex-1 py-1 rounded-lg bg-red-500 text-white font-bold">- سحب</button>
+                  <button onclick="requirePermission('manage_inventory', () => changeLabStock(${itemIdNum}, 1))" class="flex-1 py-1 rounded-lg bg-emerald-600 text-white font-bold">+ إضافة</button>
                 </div>
               </div>
 
@@ -7857,7 +7878,7 @@
                   <span>🏢 المستودع العام</span>
                   <span>${whQty} كارتلج</span>
                 </div>
-                <button onclick="requirePermission('manage_inventory', () => transferWhToLab(${item.id}))" class="w-full py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px] mt-1">
+                <button onclick="requirePermission('manage_inventory', () => transferWhToLab(${itemIdNum}))" class="w-full py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px] mt-1">
                   تحويل 1 كارتلج للمختبر
                 </button>
               </div>
@@ -7976,9 +7997,9 @@
         return;
       }
       box.innerHTML = list.map(it => `
-        <button type="button" onclick="selectCatalogReagent('${it.code}')"
+        <button type="button" data-catalog-code="${tlEsc(it.code)}" onclick="selectCatalogReagent(this.dataset.catalogCode)"
           class="px-2.5 py-1 rounded-xl bg-white hover:bg-sky-600 hover:text-white text-slate-800 border border-sky-200 text-[11px] font-bold transition shadow-xs">
-          ${it.company.split(" ")[0]} • ${it.name}
+          ${tlEsc(String(it.company || "").split(" ")[0])} • ${tlEsc(it.name)}
         </button>
       `).join("");
     }
@@ -8168,8 +8189,8 @@
       if (logEl) {
         logEl.innerHTML = barcodeBatchItems.map((b, i) => `
           <div class="p-2 rounded-lg border ${b.tone === "warn" ? "bg-amber-50 border-amber-200 text-amber-900" : "bg-white border-emerald-200 text-slate-800"} flex justify-between items-center gap-2">
-            <div><span class="font-black">#${barcodeBatchItems.length - i} ${b.title}</span> — <span class="font-semibold">${b.detailText}</span></div>
-            <span class="text-[10px] text-slate-400 tabular-nums shrink-0">${b.time}</span>
+            <div><span class="font-black">#${barcodeBatchItems.length - i} ${tlEsc(b.title)}</span> — <span class="font-semibold">${tlEsc(b.detailText)}</span></div>
+            <span class="text-[10px] text-slate-400 tabular-nums shrink-0">${tlEsc(b.time)}</span>
           </div>
         `).join("");
       }
@@ -8321,7 +8342,7 @@
             <div class="text-[11px] text-slate-500 font-mono">Lot: <b class="text-slate-800">${escapeScannerHtml(item.lot)}</b> · Exp: <b class="text-slate-800">${escapeScannerHtml(item.expiry)}</b></div>
           </div>
           <div class="flex items-center gap-1 shrink-0">
-            <button type="button" onclick="applyScannedBarcodeResult(${JSON.stringify(item.raw)}, 'سجل QR السابق')" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-black text-[11px] whitespace-nowrap">استخدام ↵</button>
+            <button type="button" data-qr-raw="${tlEsc(item.raw)}" onclick="applyScannedBarcodeResult(this.dataset.qrRaw, 'سجل QR السابق')" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-black text-[11px] whitespace-nowrap">استخدام ↵</button>
           </div>
         </div>
       `).join("");
@@ -9090,7 +9111,7 @@
           ${isQr ? `<div class="rounded-xl p-2 bg-violet-50/70 border border-violet-200 font-mono text-[11px] text-slate-800 break-all" dir="ltr">${rawPreview}</div>` : ""}
           <div class="flex flex-wrap items-center gap-1.5 pt-1">
             <button type="button" onclick="executeScannerHudAction('add_new')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs">+ تسجيل كمحلول جديد وتعبئة البيانات</button>
-            ${qrUrl ? `<a href="${escapeScannerHtml(qrUrl)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-black text-xs inline-flex items-center gap-1"><i class="fa-solid fa-arrow-up-right-from-square"></i> فتح رابط QR</a>` : ""}
+            ${tlSafeHttpUrl(qrUrl) ? `<a href="${tlSafeHttpUrl(qrUrl)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-black text-xs inline-flex items-center gap-1"><i class="fa-solid fa-arrow-up-right-from-square"></i> فتح رابط QR</a>` : ""}
             <button type="button" onclick="executeScannerHudAction('rescan')" class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-xs">↻ مسح آخر</button>
           </div>
         `;
@@ -9124,7 +9145,7 @@
         <div class="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums bg-slate-50 rounded-xl p-2 border border-slate-200">
           <div><span class="text-slate-400 block text-[10px]">التشغيلة LOT</span><b class="text-slate-800">${escapeScannerHtml(r.lot || invMatch?.lot || "-")}</b></div>
           <div><span class="text-slate-400 block text-[10px]">الصلاحية EXP</span><b class="text-slate-800">${escapeScannerHtml(r.expiry || invMatch?.expiry || "-")}</b></div>
-          <div><span class="text-slate-400 block text-[10px]">الثبات On-Board</span><b class="text-slate-800">${r.onboardDays || 28} يوم</b></div>
+          <div><span class="text-slate-400 block text-[10px]">الثبات On-Board</span><b class="text-slate-800">${Number(r.onboardDays) || 28} يوم</b></div>
         </div>
         ${(r.ref_number || r.storage_temp || r.analyzer_platform || r.reagent_type || r.volume_spec || r.notes) ? `
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] bg-sky-50/70 rounded-xl p-2 border border-sky-200">
@@ -9144,7 +9165,7 @@
             <button type="button" onclick="executeScannerHudAction('add_new')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs whitespace-nowrap shrink-0">+ إضافة للمخزون بالبيانات</button>
           `}
           <button type="button" onclick="executeScannerHudAction('lot_verify')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-black text-xs whitespace-nowrap shrink-0">🧪 ربط Lot-to-Lot</button>
-          ${qrUrl ? `<a href="${escapeScannerHtml(qrUrl)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-black text-xs whitespace-nowrap shrink-0 inline-flex items-center gap-1"><i class="fa-solid fa-arrow-up-right-from-square"></i> رابط QR</a>` : ""}
+          ${tlSafeHttpUrl(qrUrl) ? `<a href="${tlSafeHttpUrl(qrUrl)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-black text-xs whitespace-nowrap shrink-0 inline-flex items-center gap-1"><i class="fa-solid fa-arrow-up-right-from-square"></i> رابط QR</a>` : ""}
           <button type="button" onclick="executeScannerHudAction('rescan')" class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-xs whitespace-nowrap shrink-0">↻ مسح علبة أخرى</button>
         </div>
       `;
@@ -10125,7 +10146,7 @@
             <p class="text-[11px] text-slate-500">${escapeHtmlDevice(c.device)} | Lot: ${escapeHtmlDevice(c.lot)} | ${escapeHtmlDevice(c.date)}</p>
             <span class="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">${escapeHtmlDevice(c.status)}</span>
           </div>
-          <button onclick="requirePermission('devices_maint', () => deleteControlItem(${c.id}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
+          <button onclick="requirePermission('devices_maint', () => deleteControlItem(${Number(c.id) || 0}))" class="text-red-400 hover:text-red-600"><i class="fa-solid fa-trash-can"></i></button>
         </div>
       `).join("");
 
@@ -10176,7 +10197,7 @@
               <h4 class="font-black text-base text-slate-800">${escapeHtmlDevice(d.name)}</h4>
               <p class="text-slate-500">${escapeHtmlDevice(d.dept)} | الرقم التسلسلي: ${escapeHtmlDevice(d.serial)}</p>
             </div>
-            <button onclick="requirePermission('devices_maint', () => deleteDeviceItem(${d.id}))" class="text-red-500"><i class="fa-solid fa-trash-can"></i></button>
+            <button onclick="requirePermission('devices_maint', () => deleteDeviceItem(${Number(d.id) || 0}))" class="text-red-500"><i class="fa-solid fa-trash-can"></i></button>
           </div>
           <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-1">
             <div class="font-black text-amber-900">🛠️ صيانة يوم السبت الأسبوعية: ${escapeHtmlDevice(d.saturdayMaint)}</div>
@@ -10185,7 +10206,7 @@
           ${logsHtml}
           <div class="flex items-center justify-between pt-1">
             <span class="text-slate-400">بواسطة: ${escapeHtmlDevice(d.updatedBy)}</span>
-            <button onclick="requirePermission('devices_maint', () => markSaturdayDone(${d.id}))" class="px-3 py-1 rounded-lg bg-emerald-600 text-white font-bold">تأكيد صيانة السبت وتحضير conCC ✓</button>
+            <button onclick="requirePermission('devices_maint', () => markSaturdayDone(${Number(d.id) || 0}))" class="px-3 py-1 rounded-lg bg-emerald-600 text-white font-bold">تأكيد صيانة السبت وتحضير conCC ✓</button>
           </div>
         </div>
       `;
@@ -10358,12 +10379,12 @@
       c.innerHTML = state.inventory.map(item => `
         <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div>
-            <p class="font-black text-slate-800">${item.name} (Lot: ${item.lot})</p>
+            <p class="font-black text-slate-800">${tlEsc(item.name)} (Lot: ${tlEsc(item.lot)})</p>
             <p class="text-slate-500">رصيد النظام الحالي بالمختبر: <strong>${getLabTotal(item)} كارتلج</strong></p>
           </div>
           <div class="flex items-center gap-2">
             <label class="font-bold">العد الفعلي:</label>
-            <input type="number" value="${getLabTotal(item)}" onchange="requirePermission('smart_audit', () => updateSmartCount(${item.id}, this.value))" class="w-20 rounded-lg border border-slate-300 px-2 py-1 text-center font-black" />
+            <input type="number" value="${getLabTotal(item)}" onchange="requirePermission('smart_audit', () => updateSmartCount(${Number(item.id) || 0}, this.value))" class="w-20 rounded-lg border border-slate-300 px-2 py-1 text-center font-black" />
           </div>
         </div>
       `).join("");
@@ -10449,7 +10470,7 @@
           <p class="text-slate-500">النطاق المسموح: ${tlEsc(f.range)} | الحالة: <strong class="${statusColor}">${tlEsc(f.status)}</strong></p>
           <div class="flex gap-1.5">
             <input id="fridgeInput-${Number(f.id) || 0}" type="text" value="${tlEsc(f.temp)}" class="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center font-bold" dir="ltr" />
-            <button onclick="requirePermission('fridges_temp', () => updateFridgeTemp(${f.id}, document.getElementById('fridgeInput-${f.id}')?.value))" class="flex-1 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white font-bold">حفظ القراءة</button>
+            <button onclick="requirePermission('fridges_temp', () => updateFridgeTemp(${Number(f.id) || 0}, document.getElementById('fridgeInput-${Number(f.id) || 0}')?.value))" class="flex-1 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white font-bold">حفظ القراءة</button>
           </div>
         </div>
       `;
@@ -10463,7 +10484,7 @@
       const sel = document.getElementById("coldChainFridgeSelect");
       if (!sel) return;
       const cur = sel.value;
-      sel.innerHTML = (state.fridges || []).map(f => `<option value="${f.id}">${f.name} (${f.range})</option>`).join("");
+      sel.innerHTML = (state.fridges || []).map(f => `<option value="${tlEsc(f.id)}">${tlEsc(f.name)} (${tlEsc(f.range)})</option>`).join("");
       if (cur && (state.fridges || []).some(f => String(f.id) === String(cur))) {
         sel.value = cur;
       }
@@ -10507,10 +10528,10 @@
         <polyline fill="none" stroke="#0891b2" stroke-width="3" points="${lineStr}" />
         ${coords.map(c => `
           <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="5" fill="${c.inRange === false ? '#e11d48' : '#10b981'}" stroke="#fff" stroke-width="2">
-            <title>${c.date}: ${c.value}°C</title>
+            <title>${tlEsc(c.date)}: ${Number(c.value)}°C</title>
           </circle>
-          <text x="${c.x.toFixed(1)}" y="${Math.max(14, c.y - 9).toFixed(1)}" font-size="9" font-weight="bold" fill="${c.inRange === false ? '#be123c' : '#0f172a'}" text-anchor="middle">${c.value}°C</text>
-          <text x="${c.x.toFixed(1)}" y="${H - 10}" font-size="8" fill="#64748b" text-anchor="middle">${String(c.date).slice(-5)}</text>
+          <text x="${c.x.toFixed(1)}" y="${Math.max(14, c.y - 9).toFixed(1)}" font-size="9" font-weight="bold" fill="${c.inRange === false ? '#be123c' : '#0f172a'}" text-anchor="middle">${Number(c.value)}°C</text>
+          <text x="${c.x.toFixed(1)}" y="${H - 10}" font-size="8" fill="#64748b" text-anchor="middle">${tlEsc(String(c.date).slice(-5))}</text>
         `).join("")}
       `;
     }
@@ -10607,10 +10628,10 @@
       box.innerHTML = list.slice(0, 5).map(s => `
         <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <span class="font-black text-slate-800">🛡️ ${s.date}</span>
-            <span class="text-slate-600 font-semibold mx-1">— ${s.notes}</span>
+            <span class="font-black text-slate-800">🛡️ ${tlEsc(s.date)}</span>
+            <span class="text-slate-600 font-semibold mx-1">— ${tlEsc(s.notes)}</span>
           </div>
-          <span class="text-[10px] font-bold text-emerald-700">${s.inspector}</span>
+          <span class="text-[10px] font-bold text-emerald-700">${tlEsc(s.inspector)}</span>
         </div>
       `).join("") || `<p class="text-slate-400 text-center py-2">لا توجد سجلات فحص أسبوعي بعد.</p>`;
     }
@@ -10637,7 +10658,7 @@
       if (aboBox) {
         const entries = Object.entries(summary.byAboRh);
         aboBox.innerHTML = entries.length
-          ? entries.map(([grp, cnt]) => `<span class="px-3 py-1 rounded-xl bg-rose-50 border border-rose-200 font-black text-rose-800" dir="ltr">${grp}: ${cnt}</span>`).join("")
+          ? entries.map(([grp, cnt]) => `<span class="px-3 py-1 rounded-xl bg-rose-50 border border-rose-200 font-black text-rose-800" dir="ltr">${tlEsc(grp)}: ${Number(cnt) || 0}</span>`).join("")
           : `<span class="text-slate-400 font-bold">لا توجد وحدات مسجلة</span>`;
       }
 
@@ -10648,26 +10669,27 @@
         return;
       }
       container.innerHTML = summary.classified.map(u => {
+        const unitNumId = Number(u.id) || 0;
         const urgBadge = u.urgency === "EXPIRED"
           ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">منتهية الصلاحية 🚨</span>`
           : u.urgency === "URGENT_5D"
-          ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black">⚠️ تنتهي خلال ${u.daysLeft} أيام</span>`
-          : `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">صالحة (${u.daysLeft} يوم) ✓</span>`;
+          ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black">⚠️ تنتهي خلال ${Number(u.daysLeft) || 0} أيام</span>`
+          : `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">صالحة (${Number(u.daysLeft) || 0} يوم) ✓</span>`;
         return `
           <div class="p-4 rounded-2xl border ${u.urgency !== 'SAFE' ? 'border-rose-300 bg-rose-50/40' : 'border-slate-200 bg-slate-50/60'} space-y-2 text-xs">
             <div class="flex justify-between items-center gap-2">
               <div class="flex items-center gap-2">
-                <span class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-xs" dir="ltr">${u.aboRh}</span>
-                <span class="font-black text-slate-800" dir="ltr">${u.unitId}</span>
-                <span class="text-[11px] font-bold text-slate-500">${u.component}</span>
+                <span class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-xs" dir="ltr">${tlEsc(u.aboRh)}</span>
+                <span class="font-black text-slate-800" dir="ltr">${tlEsc(u.unitId)}</span>
+                <span class="text-[11px] font-bold text-slate-500">${tlEsc(u.component)}</span>
               </div>
               <div class="flex items-center gap-1.5">${urgBadge}
-                <button onclick="requirePermission('critical_results', () => deleteBloodBankUnit(${u.id}))" class="text-red-500 hover:text-red-700 px-1"><i class="fa-solid fa-trash-can"></i></button>
+                <button onclick="requirePermission('critical_results', () => deleteBloodBankUnit(${unitNumId}))" class="text-red-500 hover:text-red-700 px-1"><i class="fa-solid fa-trash-can"></i></button>
               </div>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
-              <span>الصلاحية: <b dir="ltr">${u.expiry}</b> | Antibody Screen: <b>${u.antibodyScreen || 'Negative'}</b></span>
-              <select onchange="updateBloodBankCrossmatch(${u.id}, this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-black">
+              <span>الصلاحية: <b dir="ltr">${tlEsc(u.expiry)}</b> | Antibody Screen: <b>${tlEsc(u.antibodyScreen || 'Negative')}</b></span>
+              <select onchange="updateBloodBankCrossmatch(${unitNumId}, this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-black">
                 <option value="Compatible" ${u.crossmatchStatus === 'Compatible' ? 'selected' : ''}>Compatible ✓</option>
                 <option value="Pending" ${u.crossmatchStatus === 'Pending' ? 'selected' : ''}>Pending</option>
                 <option value="Issued" ${u.crossmatchStatus === 'Issued' ? 'selected' : ''}>Issued</option>
@@ -10856,7 +10878,7 @@
               </div>
               <div class="flex items-center gap-1.5 shrink-0 no-print">
                 <span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px] font-bold">${escapePolicyHtml(p.version || "v1.0")}</span>
-                <button type="button" onclick="requirePermission('policies_mgmt', () => deletePolicyItem('${escapePolicyHtml(p.id)}'))" aria-label="حذف السياسة ${escapePolicyHtml(p.code)}" class="text-red-400 hover:text-red-600 p-1"><i class="fa-solid fa-trash-can"></i></button>
+                <button type="button" data-policy-id="${tlEsc(p.id)}" onclick="requirePermission('policies_mgmt', () => deletePolicyItem(this.dataset.policyId))" aria-label="حذف السياسة ${escapePolicyHtml(p.code)}" class="text-red-400 hover:text-red-600 p-1"><i class="fa-solid fa-trash-can"></i></button>
               </div>
             </div>
             <h4 class="font-black text-slate-800 leading-snug">${escapePolicyHtml(p.title)}</h4>
@@ -10868,10 +10890,10 @@
               <span>إعداد: ${escapePolicyHtml(p.owner)}</span>
             </div>
             <div class="flex items-center justify-between gap-1.5 no-print">
-              <button type="button" onclick="openPolicyDetailModal('${escapePolicyHtml(p.id)}')" class="flex-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[11px] transition">
+              <button type="button" data-policy-id="${tlEsc(p.id)}" onclick="openPolicyDetailModal(this.dataset.policyId)" class="flex-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[11px] transition">
                 عرض السياسة (SOP)
               </button>
-              <button type="button" onclick="aiAuditPolicy('${escapePolicyHtml(p.title)}', '${escapePolicyHtml(p.standard)}', '${escapePolicyHtml(p.id)}')" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-black text-[10px] transition">
+              <button type="button" data-policy-title="${tlEsc(p.title)}" data-policy-standard="${tlEsc(p.standard)}" data-policy-id="${tlEsc(p.id)}" onclick="aiAuditPolicy(this.dataset.policyTitle, this.dataset.policyStandard, this.dataset.policyId)" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-black text-[10px] transition">
                 تدقيق AI
               </button>
             </div>
@@ -11488,10 +11510,10 @@
             <div>
               <div class="font-black text-slate-900 flex items-center gap-2 flex-wrap">
                 <span>${drv.connected ? "حساب Google Drive للمختبر متصل ✓" : "ربط حساب Google Drive للمختبر"}</span>
-                ${drv.connected && drv.email ? `<span class="font-mono text-[11px] font-bold text-emerald-800 bg-white px-2 py-0.5 rounded-lg border border-emerald-200" dir="ltr">${drv.email}</span>` : ""}
+                ${drv.connected && drv.email ? `<span class="font-mono text-[11px] font-bold text-emerald-800 bg-white px-2 py-0.5 rounded-lg border border-emerald-200" dir="ltr">${tlEsc(drv.email)}</span>` : ""}
               </div>
               <p class="text-[11px] text-slate-600 font-bold mt-0.5">
-                يتم توليد ملف <span class="font-mono">PDF</span> تلقائياً وحفظه في مجلد <span class="text-slate-800">${drv.folderName || "TechnoLabs Pro - Lab Archive"}</span>.
+                يتم توليد ملف <span class="font-mono">PDF</span> تلقائياً وحفظه في مجلد <span class="text-slate-800">${tlEsc(drv.folderName || "TechnoLabs Pro - Lab Archive")}</span>.
               </p>
             </div>
           </div>
@@ -11520,10 +11542,10 @@
         ${
           drv.lastMessage
             ? `<div id="adminReportsDriveStatus" role="status" class="rounded-xl border px-4 py-2.5 text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${statusBoxClass}">
-                <span>${drv.lastMessage}</span>
+                <span>${tlEsc(drv.lastMessage)}</span>
                 ${
-                  drv.lastFileLink
-                    ? `<a href="${drv.lastFileLink}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-black">
+                  tlSafeHttpUrl(drv.lastFileLink)
+                    ? `<a href="${tlSafeHttpUrl(drv.lastFileLink)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-black">
                         <i class="fa-solid fa-arrow-up-right-from-square"></i>
                         <span>فتح ملف PDF في Google Drive</span>
                       </a>`
@@ -11559,14 +11581,14 @@
             <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap justify-between items-start gap-3 text-xs">
               <div class="space-y-1">
                 <div class="flex items-center gap-2">
-                  <span class="font-black text-sm text-slate-800">${r.title}</span>
-                  <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">${r.period}</span>
+                  <span class="font-black text-sm text-slate-800">${tlEsc(r.title)}</span>
+                  <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">${tlEsc(r.period)}</span>
                 </div>
-                <p class="text-slate-600 font-bold">${r.summary}</p>
-                <p class="text-[11px] text-sky-700 font-black">صدر واعتمد بواسطة: ${r.issuedBy} | التاريخ: ${r.date}</p>
+                <p class="text-slate-600 font-bold">${tlEsc(r.summary)}</p>
+                <p class="text-[11px] text-sky-700 font-black">صدر واعتمد بواسطة: ${tlEsc(r.issuedBy)} | التاريخ: ${tlEsc(r.date)}</p>
               </div>
               <div class="flex items-center gap-2">
-                <button type="button" onclick="saveComprehensiveReportToDrive('${r.id}')" ${drv.busy ? "disabled" : ""} class="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold flex items-center gap-1 disabled:opacity-60">
+                <button type="button" data-report-id="${tlEsc(r.id)}" onclick="saveComprehensiveReportToDrive(this.dataset.reportId)" ${drv.busy ? "disabled" : ""} class="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold flex items-center gap-1 disabled:opacity-60">
                   <i class="fa-brands fa-google-drive"></i>
                   <span>حفظ إلى Drive (PDF)</span>
                 </button>
@@ -11636,21 +11658,21 @@
         const detailLines = Object.entries(d)
           .filter(([k]) => !k.startsWith("_"))
           .slice(0, 8)
-          .map(([k, v]) => `<span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-700">${k}: ${typeof v === "object" ? JSON.stringify(v) : v}</span>`)
+          .map(([k, v]) => `<span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-700">${tlEsc(k)}: ${tlEsc(typeof v === "object" ? JSON.stringify(v) : v)}</span>`)
           .join("");
         return `
           <div class="p-4 rounded-2xl bg-rose-50/50 border border-rose-200 space-y-2 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="px-2.5 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black">${entry.categoryLabel}</span>
-                <span class="font-black text-slate-900 text-sm">${entry.title}</span>
+                <span class="px-2.5 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black">${tlEsc(entry.categoryLabel)}</span>
+                <span class="font-black text-slate-900 text-sm">${tlEsc(entry.title)}</span>
               </div>
-              <button type="button" onclick="restoreDeletedRecord('${entry.archiveId}')" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-sm transition">
+              <button type="button" data-archive-id="${tlEsc(entry.archiveId)}" onclick="restoreDeletedRecord(this.dataset.archiveId)" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-sm transition">
                 استرجاع السجل ✓
               </button>
             </div>
             <div class="text-[11px] text-slate-600 font-bold">
-              حُذف بواسطة: <span class="text-rose-800">${entry.deletedBy}</span> | التوقيت: <span class="tabular-nums">${entry.deletedAt}</span>
+              حُذف بواسطة: <span class="text-rose-800">${tlEsc(entry.deletedBy)}</span> | التوقيت: <span class="tabular-nums">${tlEsc(entry.deletedAt)}</span>
             </div>
             <div class="flex flex-wrap gap-1.5 pt-1">${detailLines}</div>
           </div>
@@ -11928,38 +11950,39 @@
               const isProtectedAdmin = String(s.emp_id).trim() === "32726";
               const canManageMemberTasks = isJamalAdmin || !srt || srt.canUserManageTasksForClassification(state.activeUser?.role, roleMeta.key) || String(state.activeUser?.emp_id || "") === String(s.emp_id || "");
 
+              const staffNumId = Number(s.id) || 0;
               return `
-              <tr class="hover:bg-slate-50/90 ${roleMeta.key === 'head_section' ? 'bg-indigo-50/35' : ''}" data-staff-emp-id="${s.emp_id}" data-staff-role="${roleMeta.key}">
+              <tr class="hover:bg-slate-50/90 ${roleMeta.key === 'head_section' ? 'bg-indigo-50/35' : ''}" data-staff-emp-id="${tlEsc(s.emp_id)}" data-staff-role="${tlEsc(roleMeta.key)}">
                 <td class="py-2.5 px-3 text-slate-800">
-                  <div class="font-black">${s.name}</div>
-                  ${s.email && s.email !== '-' ? `<div class="text-[10px] text-slate-400 font-semibold">${s.email}</div>` : ""}
+                  <div class="font-black">${tlEsc(s.name)}</div>
+                  ${s.email && s.email !== '-' ? `<div class="text-[10px] text-slate-400 font-semibold">${tlEsc(s.email)}</div>` : ""}
                 </td>
-                <td class="py-2.5 px-3 text-sky-600 font-black tabular-nums">${s.emp_id}</td>
-                <td class="py-2.5 px-3 tabular-nums">${s.phone}</td>
+                <td class="py-2.5 px-3 text-sky-600 font-black tabular-nums">${tlEsc(s.emp_id)}</td>
+                <td class="py-2.5 px-3 tabular-nums">${tlEsc(s.phone)}</td>
                 <td class="py-2.5 px-3">
-                  <span class="inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-black whitespace-nowrap ${licCls}">${rec.summaryAr}</span>
-                  <div class="text-[10px] text-slate-500 mt-0.5 tabular-nums">${s.scfhsLicenseNo || "-"} · ${s.scfhsExpiry || "غير محدد"}</div>
-                  ${canManageComp ? `<button type="button" onclick="openStaffLicenseModal(${s.id})" class="mt-0.5 text-[10px] text-indigo-700 hover:underline font-black cursor-pointer">✏️ تحديث الترخيص/الكفاءة</button>` : ""}
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-black whitespace-nowrap ${licCls}">${tlEsc(rec.summaryAr)}</span>
+                  <div class="text-[10px] text-slate-500 mt-0.5 tabular-nums">${tlEsc(s.scfhsLicenseNo || "-")} · ${tlEsc(s.scfhsExpiry || "غير محدد")}</div>
+                  ${canManageComp ? `<button type="button" onclick="openStaffLicenseModal(${staffNumId})" class="mt-0.5 text-[10px] text-indigo-700 hover:underline font-black cursor-pointer">✏️ تحديث الترخيص/الكفاءة</button>` : ""}
                 </td>
                 <td class="py-2.5 px-3">
                   <span class="px-2 py-0.5 rounded text-[10px] font-black ${String(s.section || '').includes('BLOOD') ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-blue-50 text-blue-700 border border-blue-200'}">
-                    ${s.section}
+                    ${tlEsc(s.section)}
                   </span>
                 </td>
                 <td class="py-2.5 px-3">
                   <div class="flex flex-col gap-1 items-start">
                     <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black ${roleMeta.badgeClass}">
-                      ${roleMeta.key === 'head_section' ? '🏅 ' : ''}${roleMeta.englishTag}
+                      ${roleMeta.key === 'head_section' ? '🏅 ' : ''}${tlEsc(roleMeta.englishTag)}
                     </span>
                     ${canClassifyStaff && !isProtectedAdmin ? `
-                      <select aria-label="تصنيف الموظف ${s.name}" data-staff-role-select="${s.emp_id}" onchange="updateStaffClassificationInline(${s.id}, this.value)"
+                      <select aria-label="تصنيف الموظف ${tlEsc(s.name)}" data-staff-role-select="${tlEsc(s.emp_id)}" onchange="updateStaffClassificationInline(${staffNumId}, this.value)"
                         class="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-black text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400 cursor-pointer">
                         <option value="staff" ${roleMeta.key === 'staff' ? 'selected' : ''}>كادر فني (Staff)</option>
                         <option value="head_section" ${roleMeta.key === 'head_section' ? 'selected' : ''}>🏅 رئيس قسم (Head Section)</option>
                         <option value="supervisor" ${roleMeta.key === 'supervisor' ? 'selected' : ''}>مشرف (Supervisor)</option>
                         <option value="director" ${roleMeta.key === 'director' ? 'selected' : ''}>مدير المختبر (Director)</option>
                       </select>
-                    ` : `<span class="text-[10px] text-slate-400 font-bold">${roleMeta.shortLabelAr || roleMeta.labelAr}</span>`}
+                    ` : `<span class="text-[10px] text-slate-400 font-bold">${tlEsc(roleMeta.shortLabelAr || roleMeta.labelAr)}</span>`}
                   </div>
                 </td>
                 <td class="py-2.5 px-3 text-center">
@@ -11968,7 +11991,7 @@
                       ${openTaskCount > 0 ? `${openTaskCount} مهام نشطة` : 'لا توجد مهام'}
                     </span>
                     ${canManageMemberTasks ? `
-                      <button type="button" data-manage-tasks-emp="${s.emp_id}" onclick="openStaffRoleTasksPanel(${s.id})"
+                      <button type="button" data-manage-tasks-emp="${tlEsc(s.emp_id)}" onclick="openStaffRoleTasksPanel(${staffNumId})"
                         class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-black transition cursor-pointer">
                         <i class="fa-solid fa-list-check"></i>
                         <span>إدارة المهام</span>
@@ -11978,9 +12001,9 @@
                 </td>
                 ${isJamalAdmin ? `
                   <td class="py-2.5 px-3 text-center whitespace-nowrap space-x-2 space-x-reverse">
-                    <button type="button" onclick="editStaffPrompt(${s.id})" class="text-blue-600 hover:text-blue-800 cursor-pointer" title="تعديل البيانات"><i class="fa-solid fa-pen"></i></button>
-                    <button type="button" onclick="resetEmployeePassword('${s.emp_id}')" class="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-black cursor-pointer" title="إعادة تعيين كلمة المرور للرقم الوظيفي">إعادة مرور</button>
-                    ${!isProtectedAdmin ? `<button type="button" onclick="deleteStaffMember(${s.id})" class="text-red-500 hover:text-red-700 cursor-pointer" title="حذف وأرشفة"><i class="fa-solid fa-trash-can"></i></button>` : ''}
+                    <button type="button" onclick="editStaffPrompt(${staffNumId})" class="text-blue-600 hover:text-blue-800 cursor-pointer" title="تعديل البيانات"><i class="fa-solid fa-pen"></i></button>
+                    <button type="button" data-reset-emp-id="${tlEsc(s.emp_id)}" onclick="resetEmployeePassword(this.dataset.resetEmpId)" class="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-black cursor-pointer" title="إعادة تعيين كلمة المرور للرقم الوظيفي">إعادة مرور</button>
+                    ${!isProtectedAdmin ? `<button type="button" onclick="deleteStaffMember(${staffNumId})" class="text-red-500 hover:text-red-700 cursor-pointer" title="حذف وأرشفة"><i class="fa-solid fa-trash-can"></i></button>` : ''}
                   </td>
                 ` : ""}
               </tr>
@@ -11994,7 +12017,7 @@
 
       const staffOpts = state.staff.map(s => {
         const rm = srt ? srt.getClassificationMeta(s.role) : { englishTag: String(s.role || "STAFF").toUpperCase() };
-        return `<option value="${s.name}|${s.emp_id}">${s.name} (${s.emp_id}) — [${rm.englishTag}] · ${s.section}</option>`;
+        return `<option value="${tlEsc(s.name)}|${tlEsc(s.emp_id)}">${tlEsc(s.name)} (${tlEsc(s.emp_id)}) — [${tlEsc(rm.englishTag)}] · ${tlEsc(s.section)}</option>`;
       }).join("");
       document.getElementById("shfEmpSelect").innerHTML = staffOpts;
       document.getElementById("idSelectStaff").innerHTML = staffOpts;
@@ -12051,26 +12074,27 @@
               : (srt ? srt.getClassificationMeta(tRole) : { englishTag: "Staff", badgeClass: "bg-slate-100 text-slate-700 border border-slate-200" });
             const stMeta = srt ? srt.getStatusMeta(t.status) : { labelAr: "مفتوحة", cls: "bg-sky-50 text-sky-800 border-sky-200" };
             const prMeta = srt ? srt.getPriorityMeta(t.priority) : { labelAr: "عادي", cls: "bg-slate-100 text-slate-600 border-slate-200" };
+            const taskNumId = Number(t.id) || 0;
             return `
               <div class="p-3 rounded-xl bg-slate-50 border ${t.status === 'done' ? 'border-emerald-200 opacity-85' : 'border-slate-200'} space-y-1.5">
                 <div class="flex flex-wrap justify-between items-center gap-1.5 font-black text-purple-800">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <span>إلى: ${t.target}</span>
-                    <span class="px-2 py-0.5 rounded-md text-[10px] font-black ${tRoleMeta.badgeClass}">${tRole === 'head_section' ? '🏅 ' : ''}${tRoleMeta.englishTag}</span>
-                    <span class="px-1.5 py-0.5 rounded-md border text-[10px] font-black ${prMeta.cls}">${prMeta.labelAr}</span>
+                    <span>إلى: ${tlEsc(t.target)}</span>
+                    <span class="px-2 py-0.5 rounded-md text-[10px] font-black ${tRoleMeta.badgeClass}">${tRole === 'head_section' ? '🏅 ' : ''}${tlEsc(tRoleMeta.englishTag)}</span>
+                    <span class="px-1.5 py-0.5 rounded-md border text-[10px] font-black ${prMeta.cls}">${tlEsc(prMeta.labelAr)}</span>
                   </div>
-                  <span class="text-[10px] text-slate-400">${t.time}</span>
+                  <span class="text-[10px] text-slate-400">${tlEsc(t.time)}</span>
                 </div>
-                <p class="font-bold text-slate-800 ${t.status === 'done' ? 'line-through text-slate-500' : ''}">${t.text}</p>
+                <p class="font-bold text-slate-800 ${t.status === 'done' ? 'line-through text-slate-500' : ''}">${tlEsc(t.text)}</p>
                 <div class="flex flex-wrap justify-between items-center gap-2 pt-1">
-                  <span class="text-[10px] text-slate-500">من: ${t.from}</span>
+                  <span class="text-[10px] text-slate-500">من: ${tlEsc(t.from)}</span>
                   <div class="flex items-center gap-2">
-                    <button type="button" onclick="cycleRoleTaskStatus(${t.id})" class="px-2 py-0.5 rounded-lg border text-[10px] font-black cursor-pointer ${stMeta.cls}" title="اضغط لتبديل حالة المهمة">${stMeta.labelAr}</button>
-                    <button type="button" onclick="replyTaskPrompt(${t.id})" class="text-sky-600 font-bold hover:underline cursor-pointer">إضافة رد</button>
-                    ${isJamalAdmin ? `<button type="button" onclick="deleteTaskItem(${t.id})" class="text-red-500 cursor-pointer" title="حذف وأرشفة"><i class="fa-solid fa-trash-can"></i></button>` : ''}
+                    <button type="button" onclick="cycleRoleTaskStatus(${taskNumId})" class="px-2 py-0.5 rounded-lg border text-[10px] font-black cursor-pointer ${stMeta.cls}" title="اضغط لتبديل حالة المهمة">${tlEsc(stMeta.labelAr)}</button>
+                    <button type="button" onclick="replyTaskPrompt(${taskNumId})" class="text-sky-600 font-bold hover:underline cursor-pointer">إضافة رد</button>
+                    ${isJamalAdmin ? `<button type="button" onclick="deleteTaskItem(${taskNumId})" class="text-red-500 cursor-pointer" title="حذف وأرشفة"><i class="fa-solid fa-trash-can"></i></button>` : ''}
                   </div>
                 </div>
-                ${t.reply ? `<div class="p-2 rounded bg-emerald-50 text-emerald-800 font-bold mt-1">الرد: ${t.reply}</div>` : ''}
+                ${t.reply ? `<div class="p-2 rounded bg-emerald-50 text-emerald-800 font-bold mt-1">الرد: ${tlEsc(t.reply)}</div>` : ''}
               </div>
             `;
           }).join("");
@@ -12081,10 +12105,10 @@
         : visibleNotifs.map(n => `
         <div class="p-3 rounded-xl ${n.read ? 'bg-slate-50 border-slate-200' : 'bg-amber-50 border-amber-200'} border space-y-1">
           <div class="flex justify-between font-black text-amber-900">
-            <span>${n.title}</span>
-            <span class="text-[10px]">${n.date}</span>
+            <span>${tlEsc(n.title)}</span>
+            <span class="text-[10px]">${tlEsc(n.date)}</span>
           </div>
-          <p class="text-slate-700 font-bold">${n.text}</p>
+          <p class="text-slate-700 font-bold">${tlEsc(n.text)}</p>
         </div>
       `).join("");
 
@@ -12095,12 +12119,12 @@
           ? `<div class="p-4 text-center text-slate-400 font-bold rounded-xl border border-dashed border-slate-200">لا توجد ملاحظات تسليم شفت مسجلة بعد.</div>`
           : state.handovers.map((h, idx) => {
               const photos = Array.isArray(h.photos)
-                ? h.photos.filter(p => p && typeof p.dataUrl === "string" && p.dataUrl.startsWith("data:image/"))
+                ? h.photos.filter(p => p && tlSafeImageDataUrl(p.dataUrl))
                 : [];
               const photosHtml = photos.length > 0
                 ? `<div class="mt-2 grid grid-cols-3 gap-1.5">${photos.map((p, pIdx) => `
                     <button type="button" onclick="openHandoverPhotoLightbox(${idx}, ${pIdx})" class="group relative rounded-xl overflow-hidden border border-purple-200 bg-white aspect-video focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer" title="${escH(p.caption || "اضغط للتكبير")}">
-                      <img src="${p.dataUrl}" alt="${escH(p.caption || "صورة تسليم شفت")}" class="w-full h-full object-cover group-hover:scale-105 transition" loading="lazy" />
+                      <img src="${tlSafeImageDataUrl(p.dataUrl)}" alt="${escH(p.caption || "صورة تسليم شفت")}" class="w-full h-full object-cover group-hover:scale-105 transition" loading="lazy" />
                       ${p.caption ? `<span class="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[9px] font-bold px-1.5 py-0.5 truncate">${escH(p.caption)}</span>` : ""}
                     </button>
                   `).join("")}</div>`
@@ -12160,10 +12184,10 @@
         listEl.innerHTML = logs.map(l => `
           <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex justify-between items-center">
             <div>
-              <span class="font-black text-sky-700 dark:text-sky-400">${l.user}</span>
-              <p class="font-bold text-slate-800 dark:text-slate-100">${l.action}</p>
+              <span class="font-black text-sky-700 dark:text-sky-400">${tlEsc(l.user)}</span>
+              <p class="font-bold text-slate-800 dark:text-slate-100">${tlEsc(l.action)}</p>
             </div>
-            <span class="text-[10px] text-slate-400">${l.time}</span>
+            <span class="text-[10px] text-slate-400">${tlEsc(l.time)}</span>
           </div>
         `).join("");
         return;
@@ -13314,22 +13338,22 @@
       if (metaEl) {
         if (activePo) {
           const supOpts = (state.suppliers || []).map(s =>
-            `<option value="${s.company}" ${s.company === activePo.supplierCompany ? "selected" : ""}>${s.company} (${s.contact})</option>`
+            `<option value="${tlEsc(s.company)}" ${s.company === activePo.supplierCompany ? "selected" : ""}>${tlEsc(s.company)} (${tlEsc(s.contact)})</option>`
           ).join("");
           metaEl.innerHTML = `
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="font-black text-sky-900 font-mono tabular-nums">${activePo.poNumber}</span>
-                <span class="font-black text-xs text-emerald-700">${statusLabels[activePo.status] || activePo.status}</span>
+                <span class="font-black text-sky-900 font-mono tabular-nums">${tlEsc(activePo.poNumber)}</span>
+                <span class="font-black text-xs text-emerald-700">${tlEsc(statusLabels[activePo.status] || activePo.status)}</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label class="block text-[10px] font-bold text-slate-500 mb-0.5">المورد المعتمد:</label>
-                  <select onchange="updatePoSupplierSelection('${activePo.id}', this.value)" class="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-xs">${supOpts}</select>
+                  <select data-po-id="${tlEsc(activePo.id)}" onchange="updatePoSupplierSelection(this.dataset.poId, this.value)" class="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-xs">${supOpts}</select>
                 </div>
                 <div class="text-[11px] font-semibold text-slate-600 flex flex-col justify-end">
-                  <div>المشرف: <b>${activePo.supervisorApprovedBy || "قيد الانتظار"}</b></div>
-                  <div>المدير/الأدمن: <b>${activePo.directorApprovedBy || "قيد الانتظار"}</b></div>
+                  <div>المشرف: <b>${tlEsc(activePo.supervisorApprovedBy || "قيد الانتظار")}</b></div>
+                  <div>المدير/الأدمن: <b>${tlEsc(activePo.directorApprovedBy || "قيد الانتظار")}</b></div>
                 </div>
               </div>
             </div>
@@ -13348,22 +13372,22 @@
         listEl.innerHTML = activePo.items.map((it, idx) => `
           <div class="p-3 rounded-xl bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div class="font-black text-slate-800">${it.name}</div>
-              <div class="text-[11px] font-semibold text-slate-500 font-mono tabular-nums">${it.company} · المختبر: ${it.labTotal} · المستودع: ${it.whTotal} · ${it.reasonTag}</div>
+              <div class="font-black text-slate-800">${tlEsc(it.name)}</div>
+              <div class="text-[11px] font-semibold text-slate-500 font-mono tabular-nums">${tlEsc(it.company)} · المختبر: ${Number(it.labTotal) || 0} · المستودع: ${Number(it.whTotal) || 0} · ${tlEsc(it.reasonTag)}</div>
             </div>
             <div class="flex items-center gap-1.5 font-mono tabular-nums">
               <label class="text-[11px] font-bold text-slate-600">العلب:</label>
-              <input type="number" min="1" value="${it.orderBoxes}" onchange="updatePoItemBoxes('${activePo.id}', ${idx}, this.value)" class="w-16 rounded-lg border border-slate-300 px-2 py-1 text-center font-black" />
+              <input type="number" min="1" value="${Number(it.orderBoxes) || 1}" data-po-id="${tlEsc(activePo.id)}" onchange="updatePoItemBoxes(this.dataset.poId, ${idx}, this.value)" class="w-16 rounded-lg border border-slate-300 px-2 py-1 text-center font-black" />
             </div>
           </div>
         `).join("");
 
         actionsEl.innerHTML = `
           ${smartPlan.length > 0 ? `<button type="button" onclick="createPoDraftFromSmartPlan()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black">+ مسودة جديدة</button>` : ""}
-          ${activePo.status === "DRAFT" || activePo.status === "PENDING_SUPERVISOR" ? `<button type="button" onclick="runPoLifecycleAction('${activePo.id}', 'SUPERVISOR_APPROVE')" class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black">🛡️ اعتماد المشرف</button>` : ""}
-          ${["DRAFT", "PENDING_SUPERVISOR", "PENDING_DIRECTOR"].includes(activePo.status) ? `<button type="button" onclick="runPoLifecycleAction('${activePo.id}', 'FINAL_APPROVE')" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black">👑 اعتماد نهائي (Admin/مدير)</button>` : ""}
-          ${activePo.status === "APPROVED" || activePo.status === "DISPATCHED" ? `<button type="button" onclick="dispatchPoToSupplierWhatsApp('${activePo.id}')" class="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black flex items-center gap-1.5"><i class="fa-brands fa-whatsapp"></i> إرسال للمورد واتساب ↗</button>` : ""}
-          ${activePo.status === "DISPATCHED" ? `<button type="button" onclick="runPoLifecycleAction('${activePo.id}', 'MARK_RECEIVED')" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black">📦 تأكيد الاستلام</button>` : ""}
+          ${activePo.status === "DRAFT" || activePo.status === "PENDING_SUPERVISOR" ? `<button type="button" data-po-id="${tlEsc(activePo.id)}" onclick="runPoLifecycleAction(this.dataset.poId, 'SUPERVISOR_APPROVE')" class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black">🛡️ اعتماد المشرف</button>` : ""}
+          ${["DRAFT", "PENDING_SUPERVISOR", "PENDING_DIRECTOR"].includes(activePo.status) ? `<button type="button" data-po-id="${tlEsc(activePo.id)}" onclick="runPoLifecycleAction(this.dataset.poId, 'FINAL_APPROVE')" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black">👑 اعتماد نهائي (Admin/مدير)</button>` : ""}
+          ${activePo.status === "APPROVED" || activePo.status === "DISPATCHED" ? `<button type="button" data-po-id="${tlEsc(activePo.id)}" onclick="dispatchPoToSupplierWhatsApp(this.dataset.poId)" class="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black flex items-center gap-1.5"><i class="fa-brands fa-whatsapp"></i> إرسال للمورد واتساب ↗</button>` : ""}
+          ${activePo.status === "DISPATCHED" ? `<button type="button" data-po-id="${tlEsc(activePo.id)}" onclick="runPoLifecycleAction(this.dataset.poId, 'MARK_RECEIVED')" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black">📦 تأكيد الاستلام</button>` : ""}
           <button type="button" onclick="generateAIPurchaseOrderMemo()" class="px-3 py-2 rounded-xl bg-purple-600 text-white font-black">✨ مذكرة AI</button>
           <button type="button" onclick="window.print()" class="px-3 py-2 rounded-xl bg-slate-800 text-white font-black">🖨️ طباعة / PDF</button>
         `;
@@ -13375,10 +13399,10 @@
             const stockTxt = p.daysUntilStockout !== null ? `نفاذ متوقع خلال ${p.daysUntilStockout} يوم` : `رصيد منخفض`;
             return `<div class="p-3 rounded-xl ${isExp || p.alerts.includes("CRITICAL_LOW") ? "bg-red-50 border-red-200" : "bg-amber-50 border-amber-200"} border space-y-1">
               <div class="flex justify-between items-center font-black text-slate-800">
-                <span>${p.name}</span>
-                <span class="font-mono tabular-nums text-sky-700">المقترح: ${p.recommendedOrderCartridges} كارتلج (${p.recommendedOrderBoxes} علب)</span>
+                <span>${tlEsc(p.name)}</span>
+                <span class="font-mono tabular-nums text-sky-700">المقترح: ${Number(p.recommendedOrderCartridges) || 0} كارتلج (${Number(p.recommendedOrderBoxes) || 0} علب)</span>
               </div>
-              <div class="text-[11px] font-bold text-slate-600 font-mono tabular-nums">المختبر: ${p.labTotal} | المستودع: ${p.whTotal} | ${stockTxt}</div>
+              <div class="text-[11px] font-bold text-slate-600 font-mono tabular-nums">المختبر: ${Number(p.labTotal) || 0} | المستودع: ${Number(p.whTotal) || 0} | ${tlEsc(stockTxt)}</div>
             </div>`;
           }).join("");
         actionsEl.innerHTML = `
@@ -13393,8 +13417,8 @@
           ? ""
           : `<div class="font-black text-slate-600 text-[11px]">سجل طلبات الشراء السابقة (${orders.length}):</div>
              <div class="flex flex-wrap gap-1.5">${orders.slice(0, 8).map(o => `
-               <button type="button" onclick="selectActivePo('${o.id}')" class="px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums font-bold ${activePo && activePo.id === o.id ? "bg-sky-600 text-white border-sky-600" : "bg-slate-50 text-slate-700 border-slate-200"}">
-                 ${o.poNumber} · ${o.status}
+               <button type="button" data-po-id="${tlEsc(o.id)}" onclick="selectActivePo(this.dataset.poId)" class="px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums font-bold ${activePo && activePo.id === o.id ? "bg-sky-600 text-white border-sky-600" : "bg-slate-50 text-slate-700 border-slate-200"}">
+                 ${tlEsc(o.poNumber)} · ${tlEsc(o.status)}
                </button>
              `).join("")}</div>`;
       }
@@ -15509,7 +15533,7 @@ const BASE_CAP_TEA_MASTER_DB = [
       if (sel && filtered.length > 0) {
         const targetId = selectedId || sel.value || filtered[0].id;
         sel.innerHTML = filtered.map(t =>
-          `<option value="${t.id}" ${t.id === targetId ? 'selected' : ''}>${t.isCustom ? '⭐ ' : ''}${t.name} — [TEa: ${t.text}] (Ref: ${t.refRange})</option>`
+          `<option value="${tlEsc(t.id)}" ${t.id === targetId ? 'selected' : ''}>${t.isCustom ? '⭐ ' : ''}${tlEsc(t.name)} — [TEa: ${tlEsc(t.text)}] (Ref: ${tlEsc(t.refRange)})</option>`
         ).join("");
       }
       const testsCountEl = document.getElementById("testsCountBadge");
@@ -15954,12 +15978,12 @@ const BASE_CAP_TEA_MASTER_DB = [
             <tbody>
               ${logs.map((l, i) => `
                 <tr>
-                  <td>${i + 1}</td><td>${l.date}</td><td style="font-weight:800;">${l.test}</td>
-                  <td>${l.refRange || '—'}</td><td>${l.lotOld}</td><td>${l.lotNew}</td>
+                  <td>${i + 1}</td><td>${tlEsc(l.date)}</td><td style="font-weight:800;">${tlEsc(l.test)}</td>
+                  <td>${tlEsc(l.refRange || '—')}</td><td>${tlEsc(l.lotOld)}</td><td>${tlEsc(l.lotNew)}</td>
                   <td style="font-weight:700;">${typeof l.samplesCount === 'number' ? l.samplesCount : '—'}</td>
-                  <td style="font-weight:700;">${l.avgDiff}</td>
-                  <td><span class="${l.status.includes('ACCEPTABLE') && !l.status.includes('UN') ? 'tl-badge-pass' : 'tl-badge-fail'}">${l.status}</span></td>
-                  <td>${l.tech}</td>
+                  <td style="font-weight:700;">${tlEsc(l.avgDiff)}</td>
+                  <td><span class="${String(l.status || '').includes('ACCEPTABLE') && !String(l.status || '').includes('UN') ? 'tl-badge-pass' : 'tl-badge-fail'}">${tlEsc(l.status)}</span></td>
+                  <td>${tlEsc(l.tech)}</td>
                 </tr>
               `).join("")}
             </tbody>
@@ -16019,14 +16043,14 @@ const BASE_CAP_TEA_MASTER_DB = [
       tbody.innerHTML = filtered.map((item, idx) => `
         <tr>
           <td style="font-weight:700;">${idx + 1}</td>
-          <td>${item.cat}</td>
-          <td style="font-weight:800; color:#0f172a;">${item.isCustom ? '⭐ ' : ''}${item.name}</td>
-          <td>${item.unit}</td>
-          <td style="font-weight:700; color:#166534; background:#f0fdf4;">${item.refRange || '—'}</td>
-          <td style="font-weight:800; color:#0284c7;">${item.text}</td>
-          <td style="font-weight:600; color:#475569;">${item.half}</td>
+          <td>${tlEsc(item.cat)}</td>
+          <td style="font-weight:800; color:#0f172a;">${item.isCustom ? '⭐ ' : ''}${tlEsc(item.name)}</td>
+          <td>${tlEsc(item.unit)}</td>
+          <td style="font-weight:700; color:#166534; background:#f0fdf4;">${tlEsc(item.refRange || '—')}</td>
+          <td style="font-weight:800; color:#0284c7;">${tlEsc(item.text)}</td>
+          <td style="font-weight:600; color:#475569;">${tlEsc(item.half)}</td>
           <td class="no-print">
-            <button onclick="applyTestFromPolicy('${item.id}')" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow transition">
+            <button data-test-id="${tlEsc(item.id)}" onclick="applyTestFromPolicy(this.dataset.testId)" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow transition">
               تطبيق في النموذج
             </button>
           </td>
@@ -16619,28 +16643,29 @@ const BASE_CAP_TEA_MASTER_DB = [
           const visual = getThresholdVisual(evalRes);
           const pass = evalRes.isAchieved;
           const dirSymbol = k.dir === "min" ? "≤" : "≥";
+          const kpiIdEsc = tlEsc(k.id);
           return `
-            <tr class="hover:bg-slate-50 transition" data-kpi-row="${k.code}">
+            <tr class="hover:bg-slate-50 transition" data-kpi-row="${tlEsc(k.code)}">
               <td class="py-2.5 px-2.5 text-center font-black text-slate-500 tabular-nums">${idx + 1}</td>
               <td class="py-2.5 px-3">
-                <div class="font-black text-slate-800">${k.name}</div>
-                <span class="text-[10px] px-2 py-0.2 rounded bg-slate-100 text-slate-600 font-mono">${k.code}</span>
+                <div class="font-black text-slate-800">${tlEsc(k.name)}</div>
+                <span class="text-[10px] px-2 py-0.2 rounded bg-slate-100 text-slate-600 font-mono">${tlEsc(k.code)}</span>
               </td>
-              <td class="py-2.5 px-2.5 text-[11px] text-slate-600">${k.phase}</td>
+              <td class="py-2.5 px-2.5 text-[11px] text-slate-600">${tlEsc(k.phase)}</td>
               <td class="py-2.5 px-2.5 text-center">
-                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-black">${k.standard}</span>
+                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-black">${tlEsc(k.standard)}</span>
               </td>
-              <td class="py-2.5 px-2.5 text-center font-black text-indigo-700 tabular-nums" dir="ltr">${dirSymbol} ${k.target}${k.unit}</td>
-              ${isJamalAdmin ? `<td class="py-2.5 px-2.5 text-center text-slate-500 tabular-nums" dir="ltr">${k.prev ?? '-'}${k.unit}</td>` : ""}
-              <td id="kpiActualCell-${k.id}" data-kpi-code="${k.code}" data-threshold-status="${evalRes.status}" class="py-2.5 px-2.5 text-center transition-colors ${visual.cellClass}">
+              <td class="py-2.5 px-2.5 text-center font-black text-indigo-700 tabular-nums" dir="ltr">${dirSymbol} ${tlEsc(k.target)}${tlEsc(k.unit)}</td>
+              ${isJamalAdmin ? `<td class="py-2.5 px-2.5 text-center text-slate-500 tabular-nums" dir="ltr">${tlEsc(k.prev ?? '-')}${tlEsc(k.unit)}</td>` : ""}
+              <td id="kpiActualCell-${kpiIdEsc}" data-kpi-code="${tlEsc(k.code)}" data-threshold-status="${tlEsc(evalRes.status)}" class="py-2.5 px-2.5 text-center transition-colors ${visual.cellClass}">
                 <div class="inline-flex items-center gap-1.5">
-                  <input id="kpiInput-${k.id}" type="number" step="any" value="${k.actual}" oninput="previewKpiThresholdCell('${k.id}', this.value)" onchange="updateKpiActualValue('${k.id}', this.value)"
-                    aria-label="القراءة الفعلية لمؤشر ${k.code}"
+                  <input id="kpiInput-${kpiIdEsc}" type="number" step="any" value="${tlEsc(k.actual)}" data-kpi-id="${kpiIdEsc}" oninput="previewKpiThresholdCell(this.dataset.kpiId, this.value)" onchange="updateKpiActualValue(this.dataset.kpiId, this.value)"
+                    aria-label="القراءة الفعلية لمؤشر ${tlEsc(k.code)}"
                     class="w-20 rounded-lg border-2 ${visual.inputClass} px-2 py-1 text-center font-black tabular-nums" dir="ltr" />
-                  <button type="button" onclick="updateKpiActualValue('${k.id}', document.getElementById('kpiInput-${k.id}').value)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black">حفظ ✓</button>
+                  <button type="button" data-kpi-id="${kpiIdEsc}" onclick="updateKpiActualValue(this.dataset.kpiId, document.getElementById('kpiInput-' + this.dataset.kpiId)?.value)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black">حفظ ✓</button>
                 </div>
-                <div id="kpiThresholdIndicator-${k.id}" class="mt-1 text-[10px] leading-tight tabular-nums ${visual.indicatorClass}">
-                  ${visual.indicatorText}
+                <div id="kpiThresholdIndicator-${kpiIdEsc}" class="mt-1 text-[10px] leading-tight tabular-nums ${visual.indicatorClass}">
+                  ${tlEsc(visual.indicatorText)}
                 </div>
               </td>
               ${isJamalAdmin ? `
@@ -16648,14 +16673,14 @@ const BASE_CAP_TEA_MASTER_DB = [
                   ${pass
                     ? `<span class="text-[11px] font-black text-emerald-800">✓ محقق للهدف</span>`
                     : evalRes.isSignificantlyBelowTarget
-                      ? `<span class="text-[11px] font-black text-red-800">✖ حرج (-${evalRes.shortfallPct}%) · يحتاج CAPA</span>`
-                      : `<span class="text-[11px] font-black text-amber-800">▲ دون الهدف (-${evalRes.shortfallPct}%)</span>`}
+                      ? `<span class="text-[11px] font-black text-red-800">✖ حرج (-${tlEsc(evalRes.shortfallPct)}%) · يحتاج CAPA</span>`
+                      : `<span class="text-[11px] font-black text-amber-800">▲ دون الهدف (-${tlEsc(evalRes.shortfallPct)}%)</span>`}
                 </td>
                 <td class="py-2.5 px-2.5 text-center no-print whitespace-nowrap space-x-1 space-x-reverse">
-                  <button onclick="aiGenerateKpiCapa('${k.id}')" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black shadow">
+                  <button data-kpi-id="${kpiIdEsc}" onclick="aiGenerateKpiCapa(this.dataset.kpiId)" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black shadow">
                     🤖 خطة AI
                   </button>
-                  <button onclick="deleteKpiItem('${k.id}')" class="text-red-500 hover:text-red-700 px-1.5" title="حذف وأرشفة">
+                  <button data-kpi-id="${kpiIdEsc}" onclick="deleteKpiItem(this.dataset.kpiId)" class="text-red-500 hover:text-red-700 px-1.5" title="حذف وأرشفة">
                     <i class="fa-solid fa-trash-can"></i>
                   </button>
                 </td>
@@ -16927,15 +16952,15 @@ const BASE_CAP_TEA_MASTER_DB = [
         return `
           <div class="p-3 rounded-2xl ${cardCls} space-y-1.5">
             <div class="flex justify-between items-center gap-2">
-              <span class="font-black text-slate-800">🚨 ${t.sampleId} — ${t.patient}</span>
-              <span class="px-2 py-0.5 rounded bg-white border font-black text-[10px] tabular-nums" dir="ltr">${countdownStr}</span>
+              <span class="font-black text-slate-800">🚨 ${tlEsc(t.sampleId)} — ${tlEsc(t.patient)}</span>
+              <span class="px-2 py-0.5 rounded bg-white border font-black text-[10px] tabular-nums" dir="ltr">${tlEsc(countdownStr)}</span>
             </div>
             <div class="flex justify-between items-center text-[11px] text-slate-600">
-              <span>الفحص: <b>${t.test}</b> | ${st.statusLabelAr}</span>
-              <button onclick="completeStatSample('${t.id}')" class="text-emerald-700 hover:underline font-black">✓ إنهاء وإصدار النتيجة</button>
+              <span>الفحص: <b>${tlEsc(t.test)}</b> | ${tlEsc(st.statusLabelAr)}</span>
+              <button data-stat-id="${tlEsc(t.id)}" onclick="completeStatSample(this.dataset.statId)" class="text-emerald-700 hover:underline font-black">✓ إنهاء وإصدار النتيجة</button>
             </div>
             <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-              <div style="width:${st.pct}%" class="h-full ${st.tier === 'OVERDUE' ? 'bg-rose-600' : st.tier === 'WARNING' ? 'bg-amber-500' : 'bg-emerald-500'}"></div>
+              <div style="width:${Math.max(0, Math.min(100, Number(st.pct) || 0))}%" class="h-full ${st.tier === 'OVERDUE' ? 'bg-rose-600' : st.tier === 'WARNING' ? 'bg-amber-500' : 'bg-emerald-500'}"></div>
             </div>
           </div>
         `;
@@ -17022,17 +17047,17 @@ const BASE_CAP_TEA_MASTER_DB = [
         return `
         <div class="p-3.5 rounded-2xl ${isClosed ? "bg-amber-50/40 border-amber-200" : "bg-rose-50/60 border-rose-300"} border space-y-1.5">
           <div class="flex flex-wrap justify-between items-center gap-2">
-            <span class="font-black ${isClosed ? "text-amber-900" : "text-rose-900"}">📌 ${c.type} (${c.date})</span>
+            <span class="font-black ${isClosed ? "text-amber-900" : "text-rose-900"}">📌 ${tlEsc(c.type)} (${tlEsc(c.date)})</span>
             <div class="flex items-center gap-2">
-              <span class="font-black text-[10px] ${isClosed ? "text-emerald-700" : "text-rose-700"}">${c.status}</span>
-              <button type="button" onclick="toggleCapaRecordStatus('${c.id}')" class="px-2 py-0.5 rounded-lg border text-[10px] font-black ${isClosed ? "bg-white border-slate-200 text-slate-600" : "bg-emerald-600 border-emerald-600 text-white"}">
+              <span class="font-black text-[10px] ${isClosed ? "text-emerald-700" : "text-rose-700"}">${tlEsc(c.status)}</span>
+              <button type="button" data-capa-id="${tlEsc(c.id)}" onclick="toggleCapaRecordStatus(this.dataset.capaId)" class="px-2 py-0.5 rounded-lg border text-[10px] font-black ${isClosed ? "bg-white border-slate-200 text-slate-600" : "bg-emerald-600 border-emerald-600 text-white"}">
                 ${isClosed ? "إعادة فتح" : "اعتماد وإغلاق ✓"}
               </button>
             </div>
           </div>
-          <p class="text-slate-800 font-bold">الحدث: ${c.desc}</p>
-          <p class="text-slate-600 text-[11px]"><b>السبب الجذري (RCA):</b> ${c.rca}</p>
-          <p class="text-emerald-800 text-[11px]"><b>الإجراء التصحيحي (CAPA):</b> ${c.capa}</p>
+          <p class="text-slate-800 font-bold">الحدث: ${tlEsc(c.desc)}</p>
+          <p class="text-slate-600 text-[11px]"><b>السبب الجذري (RCA):</b> ${tlEsc(c.rca)}</p>
+          <p class="text-emerald-800 text-[11px]"><b>الإجراء التصحيحي (CAPA):</b> ${tlEsc(c.capa)}</p>
         </div>
       `;
       }).join("");
@@ -17126,19 +17151,19 @@ const BASE_CAP_TEA_MASTER_DB = [
           : "";
         return `
           <tr>
-            <td class="py-1.5 px-2 text-slate-800">${s.name} <span class="text-[10px] text-sky-600">(#${s.emp_id})</span></td>
+            <td class="py-1.5 px-2 text-slate-800">${tlEsc(s.name)} <span class="text-[10px] text-sky-600">(#${tlEsc(s.emp_id)})</span></td>
             ${elemCols.map(c => `
               <td class="py-1.5 px-1 text-center">
-                <input type="checkbox" ${rec.elements[c.k] ? 'checked' : ''} onchange="toggleCompetencyElement('${key}', '${c.k}')" class="w-3.5 h-3.5 accent-emerald-600 cursor-pointer" />
+                <input type="checkbox" ${rec.elements[c.k] ? 'checked' : ''} data-emp-key="${tlEsc(key)}" data-comp-col="${tlEsc(c.k)}" onchange="toggleCompetencyElement(this.dataset.empKey, this.dataset.compCol)" class="w-3.5 h-3.5 accent-emerald-600 cursor-pointer" />
               </td>
             `).join("")}
             <td class="py-1.5 px-1 text-center">
-              <input type="date" value="${rec.dueDate || '2027-03-01'}" onchange="updateCompetencyDueDate('${key}', this.value)" class="rounded border border-slate-200 px-1 py-0.5 text-[10px]" />
+              <input type="date" value="${tlEsc(rec.dueDate || '2027-03-01')}" data-emp-key="${tlEsc(key)}" onchange="updateCompetencyDueDate(this.dataset.empKey, this.value)" class="rounded border border-slate-200 px-1 py-0.5 text-[10px]" />
               ${dueAlert}
             </td>
             <td class="py-1.5 px-2 text-center whitespace-nowrap">
               <span class="px-1.5 py-0.5 rounded ${ev.isComplete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'} text-[10px] font-black">${ev.completedCount}/6 (${ev.pct}%)</span>
-              <button type="button" onclick="signOffCompetencyRow('${key}')" class="mr-1 px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-black" title="اعتماد المشرف 6/6">اعتماد</button>
+              <button type="button" data-emp-key="${tlEsc(key)}" onclick="signOffCompetencyRow(this.dataset.empKey)" class="mr-1 px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-black" title="اعتماد المشرف 6/6">اعتماد</button>
             </td>
           </tr>`;
       }).join("");
@@ -17176,7 +17201,7 @@ const BASE_CAP_TEA_MASTER_DB = [
       if (testNames.length === 0) testNames.push("Glucose Level 1 (conCC)");
       const prevSel = sel.value;
       sel.innerHTML = `<option value="ALL">جميع الكونترولات (${workflows.length})</option>` +
-        testNames.map(n => `<option value="${n.replace(/"/g, '&quot;')}">${n}</option>`).join("");
+        testNames.map(n => `<option value="${tlEsc(n)}">${tlEsc(n)}</option>`).join("");
       if (prevSel && (prevSel === "ALL" || testNames.includes(prevSel))) sel.value = prevSel;
       else sel.value = testNames[0] || "ALL";
 
@@ -17220,7 +17245,7 @@ const BASE_CAP_TEA_MASTER_DB = [
         ${coords.length > 1 ? `<polyline fill="none" stroke="#4f46e5" stroke-width="2.5" points="${poly}" />` : ""}
         ${coords.map(c => `
           <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="5.5" fill="${c.zone === 'REJECT' ? '#e11d48' : c.zone === 'WARN' ? '#f59e0b' : '#10b981'}" stroke="#fff" stroke-width="2">
-            <title>#${c.index} (${c.label}): ${c.result} | Z=${c.zScore}SD | ${c.westgardStatus}</title>
+            <title>#${Number(c.index) || 0} (${tlEsc(c.label)}): ${tlEsc(c.result)} | Z=${tlEsc(c.zScore)}SD | ${tlEsc(c.westgardStatus)}</title>
           </circle>
           <text x="${c.x.toFixed(1)}" y="${H - 8}" font-size="8.5" font-weight="bold" fill="#475569" text-anchor="middle">#${c.index}</text>
         `).join("")}
@@ -17248,17 +17273,18 @@ const BASE_CAP_TEA_MASTER_DB = [
           : pt.status === "PASS"
           ? "bg-emerald-100 text-emerald-800 border-emerald-300"
           : "bg-amber-100 text-amber-800 border-amber-300";
+        const ptNumId = Number(pt.id) || 0;
         return `
           <div class="p-3 rounded-2xl border ${pt.status === 'FAIL' ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-slate-50/70'} space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="font-black text-slate-800" dir="ltr">${pt.code} — <span dir="rtl">${pt.analyte}</span></span>
-              <span class="px-2 py-0.5 rounded-full border text-[10px] font-black ${statusCls}">${pt.status === 'PASS' ? `ناجح (${pt.score}%) ✓` : pt.status === 'FAIL' ? `فشل (${pt.score}%) 🚨` : `بانتظار الإرسال (متبقي ${daysLeft} يوم)`}</span>
+              <span class="font-black text-slate-800" dir="ltr">${tlEsc(pt.code)} — <span dir="rtl">${tlEsc(pt.analyte)}</span></span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-black ${statusCls}">${pt.status === 'PASS' ? `ناجح (${tlEsc(pt.score)}%) ✓` : pt.status === 'FAIL' ? `فشل (${tlEsc(pt.score)}%) 🚨` : `بانتظار الإرسال (متبقي ${daysLeft} يوم)`}</span>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-              <span>الموعد النهائي: <b dir="ltr">${pt.dueDate}</b></span>
+              <span>الموعد النهائي: <b dir="ltr">${tlEsc(pt.dueDate)}</b></span>
               <div class="flex items-center gap-1.5">
-                <button type="button" onclick="recordPtCycleScore(${pt.id}, 100)" class="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]">اعتماد 100%</button>
-                <button type="button" onclick="recordPtCycleScore(${pt.id}, 60)" class="px-2 py-0.5 rounded bg-rose-600 text-white font-bold text-[10px]">تسجيل فشل &amp; Auto-CAPA</button>
+                <button type="button" onclick="recordPtCycleScore(${ptNumId}, 100)" class="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]">اعتماد 100%</button>
+                <button type="button" onclick="recordPtCycleScore(${ptNumId}, 60)" class="px-2 py-0.5 rounded bg-rose-600 text-white font-bold text-[10px]">تسجيل فشل &amp; Auto-CAPA</button>
               </div>
             </div>
           </div>`;
@@ -17653,15 +17679,16 @@ const BASE_CAP_TEA_MASTER_DB = [
       box.innerHTML = list.map(q => {
         let badgeHtml = "";
         let actionHtml = "";
+        const qcNumId = Number(q.id) || 0;
         if (q.status === "pending_supervisor") {
           badgeHtml = `<span class="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black border border-amber-300">⏳ بانتظار اعتماد فيصل (المشرف)</span>`;
           if (isFaisalOrJamal) {
-            actionHtml = `<button onclick="approveQcSupervisor(${q.id})" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[11px] shadow">اعتماد مشرف المختبر (فيصل) ✓</button>`;
+            actionHtml = `<button onclick="approveQcSupervisor(${qcNumId})" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[11px] shadow">اعتماد مشرف المختبر (فيصل) ✓</button>`;
           }
         } else if (q.status === "pending_director") {
           badgeHtml = `<span class="px-2.5 py-1 rounded-full bg-purple-100 text-purple-800 text-[10px] font-black border border-purple-300">⏳ بانتظار اعتماد د. عمرو (المدير)</span>`;
           if (isAmrOrJamal) {
-            actionHtml = `<button onclick="approveQcDirector(${q.id})" class="px-3 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-black text-[11px] shadow">اعتماد مدير المختبر (د. عمرو) ✓</button>`;
+            actionHtml = `<button onclick="approveQcDirector(${qcNumId})" class="px-3 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-black text-[11px] shadow">اعتماد مدير المختبر (د. عمرو) ✓</button>`;
           }
         } else {
           badgeHtml = `<span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">✅ معتمد نهائياً وموثق لجمال</span>`;
@@ -17681,29 +17708,30 @@ const BASE_CAP_TEA_MASTER_DB = [
         const wgStatus = q.westgardStatus || "ACCEPT";
         const wgRules = Array.isArray(q.westgardRules) && q.westgardRules.length > 0 ? q.westgardRules.join(", ") : "In Control";
         const wgPill = wgStatus === "REJECT"
-          ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-black border border-rose-300">⛔ Westgard REJECT (${wgRules})</span>`
+          ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-black border border-rose-300">⛔ Westgard REJECT (${tlEsc(wgRules)})</span>`
           : wgStatus === "WARNING"
-          ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black border border-amber-300">⚠️ Westgard ${wgRules}</span>`
+          ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black border border-amber-300">⚠️ Westgard ${tlEsc(wgRules)}</span>`
           : `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-black border border-emerald-200">✓ Westgard ACCEPT</span>`;
+        const safeSigUrl = tlSafeImageDataUrl(q.signatureDataUrl);
 
         return `
           <div class="p-3.5 rounded-2xl bg-slate-50 border ${wgStatus === "REJECT" ? "border-rose-300" : "border-slate-200"} space-y-2">
             <div class="flex justify-between items-center flex-wrap gap-1">
-              <span class="font-black text-slate-800">${q.testName} ${q.deviceName ? `(${q.deviceName})` : ""} — Lot: ${q.lot}</span>
+              <span class="font-black text-slate-800">${tlEsc(q.testName)} ${q.deviceName ? `(${tlEsc(q.deviceName)})` : ""} — Lot: ${tlEsc(q.lot)}</span>
               <div class="flex items-center gap-1 flex-wrap">${wgPill}${badgeHtml}</div>
             </div>
             <div class="text-[11px] text-slate-600 font-bold grid grid-cols-2 gap-1">
-              <span>النتيجة: <b class="text-indigo-700">${q.result}</b> (SDI: ${q.zScore})</span>
-              <span>بواسطة: ${q.submittedBy}</span>
+              <span>النتيجة: <b class="text-indigo-700">${tlEsc(q.result)}</b> (SDI: ${tlEsc(q.zScore)})</span>
+              <span>بواسطة: ${tlEsc(q.submittedBy)}</span>
             </div>
-            ${q.supervisorApprovedBy ? `<div class="text-[10px] text-sky-800 font-semibold">✓ ${q.supervisorApprovedBy}</div>` : ''}
-            ${q.directorApprovedBy ? `<div class="text-[10px] text-purple-800 font-semibold">✓ ${q.directorApprovedBy}</div>` : ''}
-            ${q.signatureDataUrl ? `<img src="${q.signatureDataUrl}" alt="توقيع إلكتروني" class="h-9 bg-white border border-slate-200 rounded px-1 mt-1" />` : ''}
+            ${q.supervisorApprovedBy ? `<div class="text-[10px] text-sky-800 font-semibold">✓ ${tlEsc(q.supervisorApprovedBy)}</div>` : ''}
+            ${q.directorApprovedBy ? `<div class="text-[10px] text-purple-800 font-semibold">✓ ${tlEsc(q.directorApprovedBy)}</div>` : ''}
+            ${safeSigUrl ? `<img src="${safeSigUrl}" alt="توقيع إلكتروني" class="h-9 bg-white border border-slate-200 rounded px-1 mt-1" />` : ''}
             <div class="flex justify-between items-center pt-1 flex-wrap gap-2">
-              <span class="text-[10px] text-slate-400 tabular-nums">${q.timestamp}</span>
+              <span class="text-[10px] text-slate-400 tabular-nums">${tlEsc(q.timestamp)}</span>
               <div class="flex items-center gap-2">
                 ${actionHtml}
-                <a href="https://wa.me/${normalizeWhatsAppPhoneClient(state.waTargetPhone)}?text=${whatsAppText}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px] flex items-center gap-1 shadow">
+                <a href="https://wa.me/${tlEsc(normalizeWhatsAppPhoneClient(state.waTargetPhone))}?text=${whatsAppText}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px] flex items-center gap-1 shadow">
                   <i class="fa-brands fa-whatsapp"></i> واتساب جمال
                 </a>
               </div>
@@ -17735,7 +17763,7 @@ const BASE_CAP_TEA_MASTER_DB = [
       } else {
         box.className = "p-3 rounded-2xl border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold leading-relaxed";
       }
-      box.innerHTML = `<div>${evalRes.summaryAr}</div><div class="text-[11px] font-semibold mt-1">${evalRes.actionRequiredAr}</div>`;
+      box.innerHTML = `<div>${tlEsc(evalRes.summaryAr)}</div><div class="text-[11px] font-semibold mt-1">${tlEsc(evalRes.actionRequiredAr)}</div>`;
       return evalRes;
     }
 
@@ -17895,7 +17923,7 @@ const BASE_CAP_TEA_MASTER_DB = [
           const yAct = height - padding - ((act - 70) / 30) * chartH;
           return `
             <circle cx="${x}" cy="${yAct}" r="5" fill="#10b981" stroke="#fff" stroke-width="2" />
-            <text x="${x}" y="${height - 12}" font-size="9" font-weight="bold" fill="#475569" text-anchor="middle">${k.code}</text>
+            <text x="${x}" y="${height - 12}" font-size="9" font-weight="bold" fill="#475569" text-anchor="middle">${tlEsc(k.code)}</text>
           `;
         }).join("")}
       `;
@@ -17951,7 +17979,7 @@ const BASE_CAP_TEA_MASTER_DB = [
           <table>
             <thead><tr><th>اسم الثلاجة</th><th>درجة الحرارة</th><th>الحالة</th></tr></thead>
             <tbody>
-              ${fridges.map(f => `<tr><td>${f.name}</td><td>${f.temp}</td><td>${f.status}</td></tr>`).join("")}
+              ${fridges.map(f => `<tr><td>${tlEsc(f.name)}</td><td>${tlEsc(f.temp)}</td><td>${tlEsc(f.status)}</td></tr>`).join("")}
             </tbody>
           </table>
 
@@ -18061,6 +18089,25 @@ const BASE_CAP_TEA_MASTER_DB = [
       });
     }
 
+    function openThermalLabelForOnBoard(vialId) {
+      const v = (state.onBoardVials || []).find(x => Number(x.id) === Number(vialId));
+      if (!v) return;
+      const ops = window.TechnoLabClinicalOps;
+      const ev = ops && typeof ops.evaluateOnBoardStability === "function"
+        ? ops.evaluateOnBoardStability(v)
+        : { expiresAt: "" };
+      openThermalLabelPreview({
+        title: v.reagentName,
+        company: v.device || "Analyzer",
+        device: v.device || "On-Board",
+        lot: v.lot || "-",
+        openedAt: v.openedAt || "",
+        onBoardExpiry: ev.expiresAt || "",
+        barcode: v.lot || "ONBOARD",
+        operator: v.openedBy || state.activeUser?.name || "Lab Staff"
+      });
+    }
+
     function printReagentThermalLabelFromForm() {
       const name = document.getElementById("regName")?.value.trim() || "محلول مخبري";
       const barcode = document.getElementById("regBarcode")?.value.trim() || "";
@@ -18104,11 +18151,11 @@ const BASE_CAP_TEA_MASTER_DB = [
         return `
           <div class="p-3 rounded-2xl border ${r.status === 'UNACCEPTABLE' ? 'border-rose-300 bg-rose-50/60' : 'border-slate-200 bg-slate-50/70'} space-y-1">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="font-black text-slate-800">${r.analyte} <span class="text-slate-500">(${r.program} · ${r.cycle})</span></span>
-              <span class="px-2 py-0.5 rounded-full border text-[10px] font-black font-mono tabular-nums ${badgeCls}">${r.statusLabelAr}</span>
+              <span class="font-black text-slate-800">${tlEsc(r.analyte)} <span class="text-slate-500">(${tlEsc(r.program)} · ${tlEsc(r.cycle)})</span></span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-black font-mono tabular-nums ${badgeCls}">${tlEsc(r.statusLabelAr)}</span>
             </div>
             <div class="text-[11px] text-slate-600 font-bold">
-              النتيجة: <b dir="ltr">${r.labValue}</b> | Peer Mean: <b dir="ltr">${r.peerMean} ± ${r.peerSd}</b>${r.capaId ? ` | <span class="text-rose-700 font-black">تم ربط Auto-CAPA #${r.capaId} 🚨</span>` : ""}
+              النتيجة: <b dir="ltr">${tlEsc(r.labValue)}</b> | Peer Mean: <b dir="ltr">${tlEsc(r.peerMean)} ± ${tlEsc(r.peerSd)}</b>${r.capaId ? ` | <span class="text-rose-700 font-black">تم ربط Auto-CAPA #${tlEsc(r.capaId)} 🚨</span>` : ""}
             </div>
           </div>
         `;
@@ -18309,7 +18356,7 @@ const BASE_CAP_TEA_MASTER_DB = [
 
       if (box) {
         box.className = "rounded-2xl p-3 border border-emerald-300 bg-emerald-50 text-emerald-950 text-xs font-bold leading-relaxed";
-        box.innerHTML = `✅ تم استيراد <b>${parsed.rows.length}</b> سجل بصيغة <b>${parsed.format}</b> — فحوصات مبلغة: <b>${parsed.totalPerformedTests}</b> | إعادات QC: <b>${parsed.totalQcRepeats}</b> | رفض Westgard: <b class="text-rose-700">${parsed.rejectedCount}</b> | Auto-CAPA جديد: <b class="text-rose-700">${autoCapaCount}</b>.`;
+        box.innerHTML = `✅ تم استيراد <b>${Number(parsed.rows.length) || 0}</b> سجل بصيغة <b>${tlEsc(parsed.format)}</b> — فحوصات مبلغة: <b>${Number(parsed.totalPerformedTests) || 0}</b> | إعادات QC: <b>${Number(parsed.totalQcRepeats) || 0}</b> | رفض Westgard: <b class="text-rose-700">${Number(parsed.rejectedCount) || 0}</b> | Auto-CAPA جديد: <b class="text-rose-700">${Number(autoCapaCount) || 0}</b>.`;
         box.classList.remove("hidden");
       }
       if (typeof showToast === "function") {
@@ -18768,15 +18815,14 @@ const BASE_CAP_TEA_MASTER_DB = [
         container.classList.add("hidden");
         return;
       }
-      const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       container.classList.remove("hidden");
-      container.innerHTML = list.map((p) => `
+      container.innerHTML = list.filter((p) => p && tlSafeImageDataUrl(p.dataUrl)).map((p) => `
         <div class="relative rounded-xl overflow-hidden border border-purple-200 bg-white shadow-xs">
-          <img src="${p.dataUrl}" alt="${esc(p.caption || "صورة مرفقة")}" class="w-full h-20 object-cover" />
-          <button type="button" onclick="removePendingHandoverPhoto('${esc(p.id)}')" aria-label="حذف الصورة" class="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center text-[10px] shadow cursor-pointer">
+          <img src="${tlSafeImageDataUrl(p.dataUrl)}" alt="${tlEsc(p.caption || "صورة مرفقة")}" class="w-full h-20 object-cover" />
+          <button type="button" data-photo-id="${tlEsc(p.id)}" onclick="removePendingHandoverPhoto(this.dataset.photoId)" aria-label="حذف الصورة" class="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center text-[10px] shadow cursor-pointer">
             <i class="fa-solid fa-xmark"></i>
           </button>
-          ${p.caption ? `<div class="px-1.5 py-0.5 text-[9px] font-bold text-slate-700 truncate bg-white/95">${esc(p.caption)}</div>` : ""}
+          ${p.caption ? `<div class="px-1.5 py-0.5 text-[9px] font-bold text-slate-700 truncate bg-white/95">${tlEsc(p.caption)}</div>` : ""}
         </div>
       `).join("");
     }
@@ -18784,13 +18830,14 @@ const BASE_CAP_TEA_MASTER_DB = [
     function openHandoverPhotoLightbox(handoverIdx, photoIdx) {
       const h = state.handovers[handoverIdx];
       const p = h && Array.isArray(h.photos) ? h.photos[photoIdx] : null;
-      if (!p || typeof p.dataUrl !== "string" || !p.dataUrl.startsWith("data:image/")) return;
+      const safeDataUrl = p ? tlSafeImageDataUrl(p.dataUrl) : "";
+      if (!safeDataUrl) return;
       const lb = document.getElementById("handoverPhotoLightbox");
       const img = document.getElementById("handoverLightboxImg");
       const meta = document.getElementById("handoverLightboxMeta");
       const dl = document.getElementById("handoverLightboxDownload");
       if (!lb || !img) return;
-      img.src = p.dataUrl;
+      img.src = safeDataUrl;
       if (meta) {
         const cap = p.caption ? ` — ${p.caption}` : "";
         meta.textContent = `${h.user || ""} (${h.time || ""})${cap}`;

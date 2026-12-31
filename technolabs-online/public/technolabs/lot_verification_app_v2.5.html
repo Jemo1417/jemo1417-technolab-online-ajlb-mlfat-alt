@@ -4492,7 +4492,7 @@
           <td style="font-weight:800; color:#0284c7;">${tlEsc(item.text)}</td>
           <td style="font-weight:600; color:#475569;">${tlEsc(item.half)}</td>
           <td class="no-print">
-            <button onclick="applyTestFromPolicy('${tlEsc(item.id)}')" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow transition">
+            <button data-test-id="${tlEsc(item.id)}" onclick="applyTestFromPolicy(this.dataset.testId)" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow transition">
               تطبيق في النموذج
             </button>
           </td>

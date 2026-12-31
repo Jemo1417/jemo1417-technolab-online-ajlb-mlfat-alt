@@ -40,6 +40,18 @@
       "created_at": "2026-12-30T16:41:48.581Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "d9184acd-e383-484e-ae65-aa00e8fd7298",
+      "role": "user",
+      "content": "نعم قم بذلك",
+      "status": "pending",
+      "model": "gemini-pro-orchestrator-neon",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-31T23:02:55.899Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }
