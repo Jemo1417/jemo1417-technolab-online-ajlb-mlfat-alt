@@ -264,11 +264,21 @@ export function computeLabOnlyUnits(item: InventoryRecord): number {
 
 export function daysUntilExpiry(expiryStr: string | undefined, now: Date = new Date()): number | null {
   if (!expiryStr || !String(expiryStr).trim()) return null;
-  const parsed = new Date(expiryStr);
+  const trimmed = String(expiryStr).trim();
+  const startOfTodayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]);
+    const day = Number(ymdMatch[3]);
+    const expUtc = Date.UTC(year, month - 1, day);
+    if (!Number.isFinite(expUtc)) return null;
+    return Math.ceil((expUtc - startOfTodayUtc) / (1000 * 60 * 60 * 24));
+  }
+  const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const expDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
-  return Math.ceil((expDay - startOfToday) / (1000 * 60 * 60 * 24));
+  const expDayUtc = Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate());
+  return Math.ceil((expDayUtc - startOfTodayUtc) / (1000 * 60 * 60 * 24));
 }
 
 export function computeExecutiveAnalytics(
@@ -350,18 +360,25 @@ export function computeExecutiveAnalytics(
   const fefoCompliance =
     inventory.length > 0 ? Math.round(((inventory.length - expired - lowStock) / inventory.length) * 100) : 100;
 
-  const parseNumericTemp = (raw: unknown, fallback = 4): number => {
+  const parseNumericTemp = (raw: unknown): number => {
     if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-    const cleaned = String(raw ?? "").replace(/[^\d.-]/g, "");
+    const rawStr = String(raw ?? "").trim();
+    if (!rawStr) return NaN;
+    const cleaned = rawStr.replace(/[^\d.-]/g, "");
     const n = parseFloat(cleaned);
-    return Number.isFinite(n) ? n : fallback;
+    return Number.isFinite(n) ? n : NaN;
   };
 
   const parseFridgeRange = (f: FridgeRecord, isFreezer: boolean): { min: number; max: number } => {
     if (f.min != null && f.max != null) return { min: Number(f.min), max: Number(f.max) };
     if (f.minTemp != null && f.maxTemp != null) return { min: Number(f.minTemp), max: Number(f.maxTemp) };
     const rangeStr = String((f as Record<string, unknown>).range || "");
-    const nums = rangeStr.match(/-?\d+(?:\.\d+)?/g)?.map(Number).filter(Number.isFinite) || [];
+    const explicitRangeMatch = rangeStr.match(
+      /(-?\d+(?:\.\d+)?)\s*(?:°\s*c|c|°)?\s*(?:to|إلى|الى|–|—|-)\s*(-?\d+(?:\.\d+)?)/i
+    );
+    const nums = explicitRangeMatch
+      ? [Number(explicitRangeMatch[1]), Number(explicitRangeMatch[2])]
+      : rangeStr.match(/-?\d+(?:\.\d+)?/g)?.map(Number).filter(Number.isFinite) || [];
     if (nums.length >= 2) {
       return { min: Math.min(nums[0], nums[1]), max: Math.max(nums[0], nums[1]) };
     }
@@ -372,14 +389,16 @@ export function computeExecutiveAnalytics(
   };
 
   const fridgePoints: FridgeStabilityPoint[] = fridges.map((f, idx) => {
-    const temp = parseNumericTemp(f.temp, 4);
+    const temp = parseNumericTemp(f.temp);
     const nameStr = String(f.name || `ثلاجة ${idx + 1}`);
+    const rangeHint = String((f as Record<string, unknown>).range || "").toLowerCase();
     const isFreezer =
       String(f.type || nameStr).toLowerCase().includes("freezer") ||
       nameStr.includes("فريزر") ||
       nameStr.includes("مجمد") ||
-      Number(f.max ?? f.maxTemp ?? 8) < 0 ||
-      temp < -5;
+      rangeHint.includes("أقل من -") ||
+      rangeHint.includes("<-") ||
+      Number(f.max ?? f.maxTemp ?? 8) < 0;
     const { min, max } = parseFridgeRange(f, isFreezer);
     const inRange = Number.isFinite(temp) && temp >= min && temp <= max;
     const deviation = !Number.isFinite(temp)
@@ -415,7 +434,11 @@ export function computeExecutiveAnalytics(
     const actual = Number(k.actual ?? k.value);
     const target = Number(k.target);
     if (Number.isFinite(actual) && Number.isFinite(target)) {
-      return actual >= target;
+      const kpiText = `${k.name || ""} ${k.unit || ""} ${(k as Record<string, unknown>).targetLabel || ""} ${k.target || ""}`.toLowerCase();
+      const lowerIsBetter =
+        /(tat|reject|hemoly|contam|error|delay|wait|min\b|<=|<|أقل|رفض|انحلال|تأخير|خطأ|معدل\s*الرفض)/.test(kpiText) &&
+        !/(compliance|within|نسبة\s*الالتزام|ضمن)/.test(kpiText);
+      return lowerIsBetter ? actual <= target : actual >= target;
     }
     return true;
   }).length;

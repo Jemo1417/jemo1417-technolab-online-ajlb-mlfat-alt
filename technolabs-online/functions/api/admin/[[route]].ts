@@ -196,6 +196,16 @@ export const onRequest = async (context: {
     const hasWebhook = Boolean(env.WHATSAPP_API_URL);
     const waConfigured = hasMeta || hasCallMeBot || hasWebhook;
     const recoveryKeyConfigured = String(env.ADMIN_RECOVERY_KEY || "").trim().length >= 6;
+    let hasActiveOtp = false;
+    if (env.TECHNOLAB_KV) {
+      const rawOtp = await env.TECHNOLAB_KV.get("admin_recovery_otp_v1");
+      if (rawOtp) {
+        try {
+          const rec = JSON.parse(rawOtp) as { expiresAtMs?: number; attempts?: number };
+          hasActiveOtp = Number(rec.expiresAtMs || 0) > Date.now() && Number(rec.attempts || 0) < OTP_MAX_ATTEMPTS;
+        } catch {}
+      }
+    }
     return jsonResponse(
       {
         success: true,
@@ -212,7 +222,7 @@ export const onRequest = async (context: {
               : "Direct wa.me Push",
         maskedAdminPhone: maskSaudiPhoneEdge(controls.adminPhone),
         recoveryKeyConfigured,
-        hasActiveOtp: false,
+        hasActiveOtp,
       },
       200,
       request
@@ -220,6 +230,16 @@ export const onRequest = async (context: {
   }
 
   if (route === "password-recovery/request" && method === "POST") {
+    const clientIp = (request.headers.get("cf-connecting-ip") || "edge").trim();
+    const reqLock = await checkEdgeLoginLockout(env, `admin_rec_req:${clientIp}`);
+    if (reqLock.locked) {
+      return jsonResponse(
+        { success: false, retryAfterSec: reqLock.retryAfterSec, error: "تم إيقاف طلبات الاسترداد مؤقتاً." },
+        429,
+        request
+      );
+    }
+    await recordEdgeLoginFailure(env, `admin_rec_req:${clientIp}`, 8, 900);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const empId = String(body.emp_id || "").trim();
     const adminPhone = String(body.adminPhone || "").trim();
@@ -352,7 +372,12 @@ export const onRequest = async (context: {
       if (!rawOtp) {
         return jsonResponse({ success: false, error: "رمز التحقق منتهي الصلاحية أو غير موجود." }, 401, request);
       }
-      const rec = JSON.parse(rawOtp) as { salt: string; hashHex: string; expiresAtMs: number; attempts: number };
+      let rec: { salt: string; hashHex: string; expiresAtMs: number; attempts: number };
+      try {
+        rec = JSON.parse(rawOtp) as { salt: string; hashHex: string; expiresAtMs: number; attempts: number };
+      } catch {
+        return jsonResponse({ success: false, error: "سجل رمز التحقق غير صالح. اطلب رمزاً جديداً." }, 401, request);
+      }
       if (rec.expiresAtMs <= Date.now() || rec.attempts >= OTP_MAX_ATTEMPTS) {
         return jsonResponse({ success: false, error: "انتهت صلاحية رمز التحقق." }, 401, request);
       }
@@ -372,9 +397,19 @@ export const onRequest = async (context: {
       }
       methodLabel = "رمز تحقق OTP عبر واتساب الأدمن";
     } else if (recMethod === "recovery_key") {
+      const clientIp = (request.headers.get("cf-connecting-ip") || "edge").trim();
+      const rkLock = await checkEdgeLoginLockout(env, `admin_rec_key:${clientIp}`);
+      if (rkLock.locked) {
+        return jsonResponse(
+          { success: false, retryAfterSec: rkLock.retryAfterSec, error: "تم قفل التحقق بمفتاح الاسترداد مؤقتاً." },
+          429,
+          request
+        );
+      }
       const recoveryKey = String(body.recoveryKey || "").trim();
       const expectedKey = String(env.ADMIN_RECOVERY_KEY || "").trim();
       if (expectedKey.length < 6 || !(await timingSafeEqualStr(recoveryKey, expectedKey))) {
+        await recordEdgeLoginFailure(env, `admin_rec_key:${clientIp}`, 5, 900);
         return jsonResponse({ success: false, error: "مفتاح الاسترداد السري غير صحيح." }, 401, request);
       }
       methodLabel = "مفتاح الاسترداد السري (ADMIN_RECOVERY_KEY)";
@@ -432,7 +467,18 @@ export const onRequest = async (context: {
     const master = await readMasterStateEdge(env);
     const governance = normalizeGovernanceEdge(master.accessGovernance);
     const readiness = computeAccreditationReadinessEdge(master);
-    return jsonResponse({ success: true, governance, readiness }, 200, request);
+    let sessions: Array<Record<string, unknown>> = [];
+    if (env.TECHNOLAB_KV) {
+      const raw = await env.TECHNOLAB_KV.get("active_sessions_v1");
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as Array<Record<string, unknown>>;
+          const cutoff = Date.now() - 5 * 60 * 1000;
+          sessions = parsed.filter((s) => Number(s?.lastSeenMs || 0) >= cutoff);
+        } catch {}
+      }
+    }
+    return jsonResponse({ success: true, governance, readiness, sessions }, 200, request);
   }
 
   if (route === "governance" && method === "POST") {
@@ -464,11 +510,23 @@ export const onRequest = async (context: {
   // 4. GET / POST /api/admin/controls
   if (route === "controls" && method === "GET") {
     const master = await readMasterStateEdge(env);
+    const safeArchive = Array.isArray(master.deletedArchive)
+      ? (master.deletedArchive as Array<Record<string, unknown>>).map((entry) => {
+          if (!entry || typeof entry !== "object") return entry;
+          const cleanEntry: Record<string, unknown> = { ...entry };
+          if (cleanEntry.data && typeof cleanEntry.data === "object") {
+            const cleanData: Record<string, unknown> = { ...(cleanEntry.data as Record<string, unknown>) };
+            delete cleanData._savedPassword;
+            cleanEntry.data = cleanData;
+          }
+          return cleanEntry;
+        })
+      : [];
     return jsonResponse(
       {
         success: true,
         controls: normalizeAdminControlsEdge(master.adminControls || { adminDisplayName: master.adminDisplayName }),
-        deletedArchive: Array.isArray(master.deletedArchive) ? master.deletedArchive : [],
+        deletedArchive: safeArchive,
       },
       200,
       request
@@ -593,7 +651,16 @@ export const onRequest = async (context: {
     const list = await readSnapshotsEdge(env);
     const found = list.find((s) => s.id === id);
     if (!found) return jsonResponse({ success: false, error: "نقطة الاستعادة غير موجودة." }, 404, request);
-    await writeMasterStateEdge(env, found.state);
+    const live = await readMasterStateEdge(env);
+    const mergedRestore: Record<string, unknown> = { ...found.state };
+    for (const secKey of ["_deviceSessions", "_trustedGoogleDevices", "_pendingOtps", "_tokenVersions"] as const) {
+      if (secKey in live) {
+        mergedRestore[secKey] = live[secKey];
+      } else {
+        delete mergedRestore[secKey];
+      }
+    }
+    await writeMasterStateEdge(env, mergedRestore);
     return jsonResponse({ success: true, snapshot: toSnapshotSummary(found) }, 200, request);
   }
 
@@ -740,9 +807,61 @@ export const onRequest = async (context: {
       if (!empId || empId === DEFAULT_ADMIN_EMP_ID) {
         return jsonResponse({ success: false, error: "لا يمكن حذف حساب الأدمن الرئيسي." }, 400, request);
       }
+      const target = staff.find((s) => String(s.emp_id || "").trim() === empId);
       const nextStaff = staff.filter((s) => String(s.emp_id || "").trim() !== empId);
-      await writeMasterStateEdge(env, { ...master, staff: nextStaff, staffPasswords: savedPwds });
-      return jsonResponse({ success: true, staff: nextStaff }, 200, request);
+      const nextArchive = Array.isArray(master.deletedArchive)
+        ? [...(master.deletedArchive as Array<Record<string, unknown>>)]
+        : [];
+      if (target) {
+        nextArchive.unshift({
+          archiveId: `DEL_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          category: "staff",
+          categoryLabel: "بيانات موظف",
+          title: `${target.name || empId} (${empId}) — ${target.section || "LAB"}`,
+          data: { ...target, _savedPassword: savedPwds[empId] || "" },
+          deletedBy: `${resolveAdminDisplayNameEdge(master)} (${DEFAULT_ADMIN_EMP_ID}) [ADMIN]`,
+          deletedByEmpId: DEFAULT_ADMIN_EMP_ID,
+          deletedAt: new Date().toLocaleString("en-GB"),
+          deletedIso: new Date().toISOString(),
+        });
+      }
+      delete savedPwds[empId];
+      const nextDeviceSessions = revokeEdgeDeviceSessions(master._deviceSessions, { empId });
+      const nextTokenVersions = bumpEdgeTokenVersion(master._tokenVersions, empId);
+      const nextTrusted = Array.isArray(master._trustedGoogleDevices)
+        ? (master._trustedGoogleDevices as Array<Record<string, unknown>>).map((d) =>
+            d && String(d.empId || "") === empId ? { ...d, revoked: true } : d
+          )
+        : master._trustedGoogleDevices;
+      let nextOAuthLinks = master._oauthLinks;
+      if (master._oauthLinks && typeof master._oauthLinks === "object") {
+        const filteredLinks: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(master._oauthLinks as Record<string, { empId?: string }>)) {
+          if (v && v.empId !== empId) filteredLinks[k] = v;
+        }
+        nextOAuthLinks = filteredLinks;
+      }
+      await writeMasterStateEdge(env, {
+        ...master,
+        staff: nextStaff,
+        staffPasswords: savedPwds,
+        deletedArchive: nextArchive,
+        _deviceSessions: nextDeviceSessions,
+        _tokenVersions: nextTokenVersions,
+        _trustedGoogleDevices: nextTrusted,
+        _oauthLinks: nextOAuthLinks,
+      });
+      const safeArchive = nextArchive.map((entry) => {
+        if (!entry || typeof entry !== "object") return entry;
+        const cleanEntry: Record<string, unknown> = { ...entry };
+        if (cleanEntry.data && typeof cleanEntry.data === "object") {
+          const cleanData: Record<string, unknown> = { ...(cleanEntry.data as Record<string, unknown>) };
+          delete cleanData._savedPassword;
+          cleanEntry.data = cleanData;
+        }
+        return cleanEntry;
+      });
+      return jsonResponse({ success: true, staff: nextStaff, deletedArchive: safeArchive }, 200, request);
     } else if (empId) {
       for (let i = 0; i < staff.length; i += 1) {
         if (String(staff[i].emp_id || "").trim() === empId) {
@@ -814,9 +933,18 @@ export const onRequest = async (context: {
     const nextDeviceSessions = revokeEdgeDeviceSessions(master._deviceSessions, {
       ...(revokeAll ? { allNonAdmin: true } : { empId: targetEmpId }),
     });
-    const nextTokenVersions = revokeAll
-      ? master._tokenVersions
-      : bumpEdgeTokenVersion(master._tokenVersions, targetEmpId);
+    let nextTokenVersions = master._tokenVersions;
+    if (revokeAll) {
+      const staffList = Array.isArray(master.staff) ? (master.staff as Array<Record<string, unknown>>) : [];
+      for (const s of staffList) {
+        const eid = String(s?.emp_id || "").trim();
+        if (eid && eid !== DEFAULT_ADMIN_EMP_ID) {
+          nextTokenVersions = bumpEdgeTokenVersion(nextTokenVersions, eid);
+        }
+      }
+    } else {
+      nextTokenVersions = bumpEdgeTokenVersion(nextTokenVersions, targetEmpId);
+    }
     await writeMasterStateEdge(env, {
       ...master,
       _deviceSessions: nextDeviceSessions,
@@ -855,13 +983,60 @@ export const onRequest = async (context: {
     }
     const [entry] = archive.splice(idx, 1);
     const category = String(entry?.category || "");
-    const data = entry?.data;
+    const rawData = entry?.data;
     const nextState: Record<string, unknown> = { ...master, deletedArchive: archive };
-    if (data && typeof data === "object" && Array.isArray(master[category])) {
-      nextState[category] = [data, ...(master[category] as unknown[])];
+    const nextPasswords =
+      master.staffPasswords && typeof master.staffPasswords === "object"
+        ? { ...(master.staffPasswords as Record<string, string>) }
+        : {};
+    let restoredTitle = String(entry?.title || category || "عنصر مستعاد");
+
+    if (rawData && typeof rawData === "object") {
+      const dataObj = { ...(rawData as Record<string, unknown>) };
+      if (category === "staff") {
+        const savedPwd = typeof dataObj._savedPassword === "string" ? dataObj._savedPassword : "";
+        delete dataObj._savedPassword;
+        const staffArr = Array.isArray(master.staff) ? [...(master.staff as Array<Record<string, unknown>>)] : [];
+        const empKey = String(dataObj.emp_id || "").trim();
+        if (empKey && !staffArr.some((s) => String(s?.emp_id || "").trim() === empKey)) {
+          staffArr.push(dataObj);
+        }
+        nextState.staff = staffArr;
+        if (empKey && savedPwd) {
+          nextPasswords[empKey] = savedPwd;
+          nextState.staffPasswords = nextPasswords;
+        }
+        restoredTitle = String(dataObj.name || empKey || restoredTitle);
+      } else if (category === "device" || category === "devices") {
+        const devicesArr = Array.isArray(master.devices) ? [...(master.devices as unknown[])] : [];
+        devicesArr.unshift(dataObj);
+        nextState.devices = devicesArr;
+        restoredTitle = String(dataObj.name || restoredTitle);
+      } else if (category === "task" || category === "tasks") {
+        const tasksArr = Array.isArray(master.tasks) ? [...(master.tasks as unknown[])] : [];
+        tasksArr.unshift(dataObj);
+        nextState.tasks = tasksArr;
+        restoredTitle = String(dataObj.title || dataObj.name || restoredTitle);
+      } else if (Array.isArray(master[category])) {
+        nextState[category] = [dataObj, ...(master[category] as unknown[])];
+      }
     }
     await writeMasterStateEdge(env, nextState);
-    return jsonResponse({ success: true, restored: entry, deletedArchive: archive }, 200, request);
+    const safeArchive = archive.map((a) => {
+      if (!a || typeof a !== "object") return a;
+      const cleanEntry: Record<string, unknown> = { ...a };
+      if (cleanEntry.data && typeof cleanEntry.data === "object") {
+        const cleanData: Record<string, unknown> = { ...(cleanEntry.data as Record<string, unknown>) };
+        delete cleanData._savedPassword;
+        cleanEntry.data = cleanData;
+      }
+      return cleanEntry;
+    });
+    return jsonResponse(
+      { success: true, restored: entry, restoredTitle, deletedArchive: safeArchive },
+      200,
+      request
+    );
   }
 
   // 9. POST /api/admin/ai-executive-brief (API key sent via header)

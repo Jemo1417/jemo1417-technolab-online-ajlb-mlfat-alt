@@ -209,14 +209,12 @@ export async function verifyOAuthIdToken(
       provider = "apple";
     } else if (signInProvider === "google.com") {
       provider = "google";
-    } else if (options.expectedProvider) {
-      provider = options.expectedProvider;
     } else {
       return { valid: false, error: "UNSUPPORTED_FIREBASE_PROVIDER" };
     }
   } else if (iss === "https://appleid.apple.com") {
     const allowedApple = (options.appleClientIds || []).filter(Boolean);
-    if (allowedApple.length > 0 && !audMatches(payload.aud, allowedApple)) {
+    if (allowedApple.length === 0 || !audMatches(payload.aud, allowedApple)) {
       return { valid: false, error: "INVALID_APPLE_AUDIENCE" };
     }
     tokenKind = "apple";

@@ -1,4 +1,4 @@
-import { getDriveAccessToken, signInWithGoogleDrive } from "./googleDrive";
+import { clearDriveAccessToken, getDriveAccessToken, signInWithGoogleDrive } from "./googleDrive";
 import { sanitizeSpreadsheetCell } from "../../shared/spreadsheetSanitizer";
 import {
   formatWorkspaceApiError,
@@ -42,6 +42,9 @@ async function wsFetch<T>(
 
   const res = await fetch(url, { ...init, headers });
   if (!res.ok) {
+    if (res.status === 401) {
+      clearDriveAccessToken();
+    }
     const raw = await res.text().catch(() => "");
     const formatted = formatWorkspaceApiError(serviceName, res.status, raw);
     throw new WorkspaceApiError(formatted.message, res.status, formatted.chatConsoleUrl);
@@ -203,7 +206,7 @@ export async function exportInventoryAuditSpreadsheet(
     {
       method: "POST",
       body: JSON.stringify({
-        valueInputOption: "RAW",
+        valueInputOption: "USER_ENTERED",
         data: dataRanges,
       }),
     }
@@ -669,9 +672,13 @@ function ensureGooglePickerLoaded(): Promise<void> {
   }
   if (!pickerScriptPromise) {
     pickerScriptPromise = new Promise<void>((resolve, reject) => {
+      const fail = (err: Error) => {
+        pickerScriptPromise = null;
+        reject(err);
+      };
       const loadPickerModule = () => {
         if (!w.gapi) {
-          reject(new Error("تعذر تهيئة مكتبة Google API Picker."));
+          fail(new Error("تعذر تهيئة مكتبة Google API Picker."));
           return;
         }
         w.gapi.load("picker", () => resolve());
@@ -680,8 +687,13 @@ function ensureGooglePickerLoaded(): Promise<void> {
       const existing = document.querySelector<HTMLScriptElement>(
         'script[src="https://apis.google.com/js/api.js"]'
       );
-      if (existing && w.gapi) {
-        loadPickerModule();
+      if (existing) {
+        if (w.gapi) {
+          loadPickerModule();
+        } else {
+          existing.addEventListener("load", loadPickerModule, { once: true });
+          existing.addEventListener("error", () => fail(new Error("تعذر تحميل سكريبت Google Picker.")), { once: true });
+        }
         return;
       }
 
@@ -689,7 +701,7 @@ function ensureGooglePickerLoaded(): Promise<void> {
       script.src = "https://apis.google.com/js/api.js";
       script.async = true;
       script.onload = loadPickerModule;
-      script.onerror = () => reject(new Error("تعذر تحميل سكريبت Google Picker."));
+      script.onerror = () => fail(new Error("تعذر تحميل سكريبت Google Picker."));
       document.head.appendChild(script);
     });
   }

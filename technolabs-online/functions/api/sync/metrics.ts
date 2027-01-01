@@ -24,6 +24,9 @@ export const onRequestGet = async (context: { request: Request; env: EdgeEnv }) 
   if (!session.valid || !session.empId) {
     return jsonResponse({ success: false, error: "يجب تسجيل الدخول أولاً." }, 401, request);
   }
+  if (!session.isAdmin) {
+    return jsonResponse({ success: false, error: "يتطلب صلاحية مدير النظام." }, 403, request);
+  }
 
   const master = await readMasterStateEdge(env);
   const serialized = JSON.stringify(master || {});

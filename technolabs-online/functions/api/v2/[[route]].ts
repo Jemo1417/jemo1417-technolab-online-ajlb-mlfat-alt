@@ -5,6 +5,7 @@ import {
   buildCorsHeaders,
   jsonResponse,
   readMasterStateEdge,
+  resolveEffectiveAccessEdge,
   verifySessionEdge,
   writeMasterStateEdge,
   type EdgeEnv,
@@ -82,6 +83,38 @@ export const onRequest = async (context: {
     return jsonResponse({ success: false, error: "يجب تسجيل الدخول أولاً." }, 401, request);
   }
   const actorEmpId = session.empId;
+  const assertCanMutateEdge = (
+    master: Record<string, unknown>,
+    opts?: { inventory?: boolean }
+  ): Response | null => {
+    if (session.isAdmin) return null;
+    const eff = resolveEffectiveAccessEdge(master.accessGovernance, {
+      emp_id: actorEmpId,
+      role: session.role,
+    });
+    if (eff.maintenanceBlocked || eff.suspended || eff.globalReadOnly) {
+      return jsonResponse(
+        {
+          success: false,
+          error: eff.maintenanceBlocked
+            ? eff.maintenanceMessage
+            : eff.suspended
+              ? "حسابك موقوف مؤقتاً بواسطة الأدمن."
+              : eff.globalReadOnlyReason || "النظام في وضع القراءة فقط حالياً.",
+        },
+        403,
+        request
+      );
+    }
+    const adminControls =
+      master.adminControls && typeof master.adminControls === "object"
+        ? (master.adminControls as Record<string, unknown>)
+        : {};
+    if (opts?.inventory && adminControls.lockStaffInventoryEdit === true) {
+      return jsonResponse({ success: false, error: "تعديل المخزون مقفل مؤقتاً بواسطة الأدمن." }, 403, request);
+    }
+    return null;
+  };
 
   // Inventory v2
   if (route === "inventory" && method === "GET") {
@@ -96,8 +129,15 @@ export const onRequest = async (context: {
   if (route === "inventory" && method === "POST") {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
+    const blocked = assertCanMutateEdge(master, { inventory: true });
+    if (blocked) return blocked;
     const curVersion = getCurrentStateVersion(master);
-    if (body.expectedVersion !== undefined && Number(body.expectedVersion) !== curVersion) {
+    if (
+      body.expectedVersion !== undefined &&
+      body.expectedVersion !== null &&
+      String(body.expectedVersion).trim() !== "" &&
+      Number(body.expectedVersion) !== curVersion
+    ) {
       return jsonResponse(
         { success: false, error: "تعارض في نسخة المخزون؛ يرجى التحديث وإعادة المحاولة.", currentVersion: curVersion },
         409,
@@ -131,12 +171,19 @@ export const onRequest = async (context: {
     return jsonResponse({ success: true, item: newItem, version: nextVersion }, 201, request);
   }
 
-  if (segments[0] === "inventory" && segments[1] && method === "PATCH") {
+  if (segments.length === 2 && segments[0] === "inventory" && segments[1] && method === "PATCH") {
     const targetId = decodeURIComponent(segments[1]);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
+    const blocked = assertCanMutateEdge(master, { inventory: true });
+    if (blocked) return blocked;
     const curVersion = getCurrentStateVersion(master);
-    if (body.expectedVersion !== undefined && Number(body.expectedVersion) !== curVersion) {
+    if (
+      body.expectedVersion !== undefined &&
+      body.expectedVersion !== null &&
+      String(body.expectedVersion).trim() !== "" &&
+      Number(body.expectedVersion) !== curVersion
+    ) {
       return jsonResponse(
         { success: false, error: "تعارض في نسخة المخزون؛ يرجى التحديث وإعادة المحاولة.", currentVersion: curVersion },
         409,
@@ -187,6 +234,8 @@ export const onRequest = async (context: {
   if (route === "critical-results" && method === "POST") {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
+    const blocked = assertCanMutateEdge(master);
+    if (blocked) return blocked;
     const record: Record<string, unknown> = {
       ...body,
       id: body.id || `crit_${Date.now()}`,
@@ -194,7 +243,11 @@ export const onRequest = async (context: {
       createdAt: new Date().toISOString(),
       recordedBy: actorEmpId,
     };
-    const list = Array.isArray(master.criticalLogs) ? [record, ...master.criticalLogs] : [record];
+    const list = Array.isArray(master.criticalLogs)
+      ? [record, ...master.criticalLogs]
+      : Array.isArray(master.criticalResults)
+        ? [record, ...master.criticalResults]
+        : [record];
     const nextVersion = getNextStateVersion(master);
     const { nextChanges } = appendSyncChange(master._syncChanges, {
       entityType: "critical_result",
@@ -212,11 +265,23 @@ export const onRequest = async (context: {
     return jsonResponse({ success: true, item: record, version: nextVersion }, 201, request);
   }
 
-  if (segments[0] === "critical-results" && segments[1] && segments[2] === "read-back" && method === "PATCH") {
+  if (
+    segments.length === 3 &&
+    segments[0] === "critical-results" &&
+    segments[1] &&
+    segments[2] === "read-back" &&
+    method === "PATCH"
+  ) {
     const targetId = decodeURIComponent(segments[1]);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
-    const list = Array.isArray(master.criticalLogs) ? [...(master.criticalLogs as Array<Record<string, unknown>>)] : [];
+    const blocked = assertCanMutateEdge(master);
+    if (blocked) return blocked;
+    const list = Array.isArray(master.criticalLogs)
+      ? [...(master.criticalLogs as Array<Record<string, unknown>>)]
+      : Array.isArray(master.criticalResults)
+        ? [...(master.criticalResults as Array<Record<string, unknown>>)]
+        : [];
     const idx = list.findIndex((r) => String(r?.id ?? "") === targetId);
     if (idx < 0) return jsonResponse({ success: false, error: "سجل النتيجة الحرجة غير موجود." }, 404, request);
     const readBackAt = new Date().toISOString();
@@ -271,7 +336,12 @@ export const onRequest = async (context: {
     if (!fridgeId || !Number.isFinite(tempC)) {
       return jsonResponse({ success: false, error: "fridgeId و tempC مطلوبان." }, 400, request);
     }
+    if (!Number.isFinite(minC) || !Number.isFinite(maxC) || minC > maxC) {
+      return jsonResponse({ success: false, error: "نطاق الحرارة minC/maxC غير صالح." }, 400, request);
+    }
     const master = await readMasterStateEdge(env);
+    const blocked = assertCanMutateEdge(master);
+    if (blocked) return blocked;
     const evalResult = evaluateColdChainReading(tempC, minC, maxC);
     const reading = {
       id: `cc_${Date.now()}`,
@@ -324,6 +394,8 @@ export const onRequest = async (context: {
   if (route === "lot-verifications" && method === "POST") {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
+    const blocked = assertCanMutateEdge(master);
+    if (blocked) return blocked;
     const nowIso = new Date().toISOString();
     const id = String(body.id || `lot_${Date.now()}`);
     const verificationSeal = await computeVerificationSeal(
@@ -367,6 +439,8 @@ export const onRequest = async (context: {
   if (route === "quality/kpis" && method === "POST") {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
+    const blocked = assertCanMutateEdge(master);
+    if (blocked) return blocked;
     const nextKpis = Array.isArray(body.kpis) ? body.kpis : Array.isArray(master.kpis) ? master.kpis : [];
     const nextVersion = getNextStateVersion(master);
     const { nextChanges } = appendSyncChange(master._syncChanges, {

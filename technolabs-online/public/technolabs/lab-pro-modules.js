@@ -203,13 +203,16 @@
   }
 
   function evalWestgardQuick(val, mean, sd) {
+    if (typeof global.evaluateWestgardSeries === "function") {
+      return global.evaluateWestgardSeries(val, mean, sd);
+    }
     if (global.TechnoLabWestgard && typeof global.TechnoLabWestgard.evaluateWestgardSeries === "function") {
       return global.TechnoLabWestgard.evaluateWestgardSeries(val, mean, sd);
     }
     const z = sd > 0 ? Math.abs(val - mean) / sd : 0;
-    if (z > 3) return { status: "REJECT", violatedRules: ["1_3s"] };
-    if (z > 2) return { status: "WARNING", violatedRules: ["1_2s"] };
-    return { status: "ACCEPT", violatedRules: [] };
+    if (z > 3) return { status: "REJECT", violatedRules: ["1_3s"], warningRules: [] };
+    if (z > 2) return { status: "WARNING", violatedRules: [], warningRules: ["1_2s"] };
+    return { status: "ACCEPT", violatedRules: [], warningRules: [] };
   }
 
   function parseInstrumentImportData(rawText, defaultDevice = "Alinity ci") {

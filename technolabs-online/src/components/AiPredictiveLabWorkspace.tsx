@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import {
   Brain,
   TrendingDown,
@@ -40,7 +40,10 @@ export function AiPredictiveLabWorkspace() {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.slice(0, 8).map((item: any, idx: number) => {
-            const stock = Number(item.quantity || item.stock || 5);
+            const rawStock = item.quantity ?? item.stock;
+            const stock = rawStock !== undefined && rawStock !== null && Number.isFinite(Number(rawStock))
+              ? Math.max(0, Number(rawStock))
+              : 5;
             const burn = Math.max(1, Math.round((idx + 1) * 0.8));
             const days = Math.round(stock / burn);
             const risk = days <= 3 ? "critical" : days <= 7 ? "warning" : "stable";
@@ -102,8 +105,25 @@ export function AiPredictiveLabWorkspace() {
     ];
   });
 
-  const criticalCount = reagents.filter((r) => r.riskLevel === "critical").length;
-  const warningCount = reagents.filter((r) => r.riskLevel === "warning").length;
+  const simulatedReagents = useMemo(() => {
+    const scaleFactor = Math.max(0.25, simulatedPatientCount / 320);
+    return reagents.map((r) => {
+      const scaledBurn = Math.max(0.1, Number((r.dailyBurnRate * scaleFactor).toFixed(1)));
+      const days = Math.max(0, Math.round(r.currentStock / scaledBurn));
+      const riskLevel: ReagentPredictionItem["riskLevel"] =
+        days <= 3 ? "critical" : days <= 7 ? "warning" : "stable";
+      return {
+        ...r,
+        dailyBurnRate: scaledBurn,
+        daysRemaining: days,
+        riskLevel,
+        recommendedPO: Math.max(10, Math.ceil(scaledBurn * 14 - r.currentStock)),
+      };
+    });
+  }, [reagents, simulatedPatientCount]);
+
+  const criticalCount = simulatedReagents.filter((r) => r.riskLevel === "critical").length;
+  const warningCount = simulatedReagents.filter((r) => r.riskLevel === "warning").length;
   const complianceScore = Math.min(100, Math.max(85, 98 - criticalCount * 4 - warningCount * 2));
 
   const handleExportToSheets = async () => {
@@ -112,7 +132,7 @@ export function AiPredictiveLabWorkspace() {
     try {
       const rows = [
         ["اسم الكاشف المخبري", "القسم", "الرصيد", "الأيام المتبقية", "مستوى الخطر"],
-        ...reagents.map((r) => [r.name, r.category, String(r.currentStock), String(r.daysRemaining), r.riskLevel]),
+        ...simulatedReagents.map((r) => [r.name, r.category, String(r.currentStock), String(r.daysRemaining), r.riskLevel]),
       ];
       const res = await createLabSpreadsheet("TechnoLab AI Predictive Reagents", "Inventory Audit", rows);
       setFeedback(`تم إنشاء جدول Google Sheets بنجاح! الرابط: ${res.spreadsheetUrl}`);
@@ -259,7 +279,7 @@ export function AiPredictiveLabWorkspace() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80">
-              {reagents.map((r) => (
+              {simulatedReagents.map((r) => (
                 <tr
                   key={r.id}
                   className="bg-white dark:bg-slate-900 even:bg-slate-50/90 dark:even:bg-slate-800/45 hover:bg-sky-50/80 dark:hover:bg-sky-950/45 transition-colors"

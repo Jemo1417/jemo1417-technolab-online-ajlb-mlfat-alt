@@ -142,3 +142,31 @@ test("buildAdminReportBundle deduplicates repeated source record IDs and enforce
   assert.deepEqual(bundle.selectedSections, ["inventory", "critical", "eqa"]);
 });
 
+test("adminReports computes SDI and SLA minutes when sdi/responseMinutes are empty strings or null", () => {
+  const period = computeDateRangeFromPreset("30d", FIXED_REF);
+  const bundle = buildAdminReportBundle({
+    selectedSections: ["inventory", "critical", "eqa"],
+    period,
+    localInventory: [{ id: "z1", name: "Zero Min", quantity: 0, minThreshold: 0, expiryDate: "2027-10-01" }],
+    masterState: {
+      eqaLogs: [{ id: "eq1", analyte: "K+", labValue: 6.0, peerMean: 4.0, peerSd: 0.5, sdi: "", submittedAt: FIXED_REF.toISOString() }],
+      criticalLogs: [
+        {
+          id: "cr1",
+          test: "Troponin",
+          createdAtMs: FIXED_REF.getTime() - 25 * 60_000,
+          acknowledgedAt: FIXED_REF.toISOString(),
+          responseMinutes: null,
+          slaMinutes: 15,
+        },
+      ],
+    },
+    referenceDate: FIXED_REF,
+  });
+  assert.equal(bundle.inventory.rows[0].minThreshold, 0);
+  assert.equal(bundle.eqa.rows[0].sdi, 4);
+  assert.equal(bundle.eqa.rows[0].status, "UNACCEPTABLE");
+  assert.equal(bundle.critical.rows[0].responseMinutes, 25);
+  assert.equal(bundle.critical.rows[0].slaMet, false);
+});
+

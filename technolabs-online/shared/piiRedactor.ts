@@ -28,6 +28,10 @@ function normalizeIndicDigits(input: string): string {
   return input.replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_DIGIT_MAP[ch] ?? ch);
 }
 
+// Explicit patient identifier labels inside JSON strings (e.g. {"MRN":"882193","Patient Name":"Ahmed Ali"})
+const JSON_PATIENT_LABEL_RE =
+  /("(?:MRN|File\s*(?:No|Number|#)|Medical\s*Record|Patient\s*Name|رقم\s*الملف(?:\s*الطبي)?|اسم\s*المريض|هوية\s*المريض)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+
 // Explicit patient identifier labels (English & Arabic)
 const PATIENT_LABEL_RE =
   /((?:MRN|File\s*(?:No|Number|#)|Medical\s*Record|Patient\s*Name|رقم\s*الملف(?:\s*الطبي)?|اسم\s*المريض|هوية\s*المريض)\s*[:#\-=]\s*)([^\n,;|]+)/gi;
@@ -44,6 +48,7 @@ const SAUDI_ID_RE = /(?<![0-9])[12]\d{9}(?![0-9])/g;
 export function redactClinicalPii(text: string): string {
   if (!text) return "";
   let out = normalizeIndicDigits(String(text));
+  out = out.replace(JSON_PATIENT_LABEL_RE, "$1[REDACTED_PATIENT]$3");
   out = out.replace(PATIENT_LABEL_RE, "$1[REDACTED_PATIENT]");
   out = out.replace(EMAIL_RE, "[REDACTED_EMAIL]");
   out = out.replace(SAUDI_PHONE_RE, "[REDACTED_PHONE]");

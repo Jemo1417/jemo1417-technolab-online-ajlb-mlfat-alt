@@ -54,6 +54,21 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
   let nextState: Record<string, unknown> = { ...master };
 
   if (visitId) {
+    const existingList = Array.isArray(master._visitLogs)
+      ? (master._visitLogs as Array<Record<string, unknown>>)
+      : [];
+    const existingVisit = existingList.find((v) => v && String(v.visitId || "") === visitId);
+    if (existingVisit && !session.isAdmin) {
+      const ownerEmp = String(existingVisit.empId || "").trim();
+      const ownerEmail = String(existingVisit.googleEmail || "").trim().toLowerCase();
+      const callerEmp = session.valid && session.empId ? String(session.empId).trim() : "";
+      const callerEmail = trustedDevice?.googleEmail ? String(trustedDevice.googleEmail).trim().toLowerCase() : "";
+      const ownsByEmp = Boolean(ownerEmp && callerEmp && ownerEmp === callerEmp);
+      const ownsByEmail = Boolean(ownerEmail && callerEmail && ownerEmail === callerEmail);
+      if ((ownerEmp || ownerEmail) && !ownsByEmp && !ownsByEmail) {
+        return jsonResponse({ success: false, error: "غير مصرح بتعديل سجل زيارة لمستخدم آخر." }, 403, request);
+      }
+    }
     const empId = session.valid && session.empId ? session.empId : undefined;
     const empName =
       session.valid && session.empId

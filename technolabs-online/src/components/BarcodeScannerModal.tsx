@@ -274,7 +274,8 @@ export function BarcodeScannerModal<T extends MatchableReagent>({
         setStockFeedback(null);
         if (fromLiveCamera) {
           setCameraStatus("locked");
-          window.setTimeout(() => stopCamera(), 380);
+          if (lockTimerRef.current) window.clearTimeout(lockTimerRef.current);
+          lockTimerRef.current = window.setTimeout(() => stopCamera(), 380);
         } else {
           stopCamera();
         }
@@ -301,7 +302,8 @@ export function BarcodeScannerModal<T extends MatchableReagent>({
           if (fromLiveCamera) {
             triggerHapticSuccess();
             setCameraStatus("locked");
-            window.setTimeout(() => stopCamera(), 360);
+            if (lockTimerRef.current) window.clearTimeout(lockTimerRef.current);
+            lockTimerRef.current = window.setTimeout(() => stopCamera(), 360);
           } else {
             triggerHapticSuccess();
             stopCamera();

@@ -139,7 +139,20 @@
     var devices = Array.isArray(st.devices) ? st.devices : [];
     var kpis = Array.isArray(st.qualityKpis) ? st.qualityKpis : Array.isArray(st.kpis) ? st.kpis : [];
     var capas = Array.isArray(st.capaLogs) ? st.capaLogs : [];
-    var criticals = Array.isArray(st.criticalLogs) ? st.criticalLogs : [];
+    if (!capas.length) {
+      try {
+        var rawCapas = localStorage.getItem("technolabs_capa_logs_v35");
+        if (rawCapas) {
+          var parsedCapas = JSON.parse(rawCapas);
+          if (Array.isArray(parsedCapas)) capas = parsedCapas;
+        }
+      } catch (e) {}
+    }
+    var criticals = Array.isArray(st.criticalResults)
+      ? st.criticalResults
+      : Array.isArray(st.criticalLogs)
+        ? st.criticalLogs
+        : [];
 
     var expired = 0;
     var expiringSoon = 0;
@@ -312,7 +325,11 @@
       devicesOperational: opDevices,
       devicesOperationalPct: devicesPct,
       criticalCount: criticals.length,
-      lotVerificationsCount: Array.isArray(st.lotVerifications) ? st.lotVerifications.length : 0,
+      lotVerificationsCount: Array.isArray(st.lotArchive)
+        ? st.lotArchive.length
+        : Array.isArray(st.lotVerifications)
+          ? st.lotVerifications.length
+          : 0,
     };
   }
 
@@ -1861,6 +1878,31 @@
           '<table class="w-full border-collapse text-xs"><thead><tr class="bg-slate-100"><th class="border border-slate-400 p-1">الصنف</th><th class="border border-slate-400 p-1">المورد</th><th class="border border-slate-400 p-1">الكمية</th><th class="border border-slate-400 p-1">المبرر السريري</th></tr></thead><tbody>' + poRows + "</tbody></table></div>"
         );
       }
+      if (sections.indexOf("quality") !== -1) {
+        var qKpis = Array.isArray(st.qualityKpis) ? st.qualityKpis : Array.isArray(st.kpis) ? st.kpis : [];
+        var qRows = qKpis.slice(0, 12).map(function (k) {
+          return '<tr><td class="border border-slate-300 p-1">' + esc(k.name || k.title || "-") + '</td><td class="border border-slate-300 p-1 text-center font-mono">' + esc(k.actual != null ? k.actual : "-") + '</td><td class="border border-slate-300 p-1 text-center font-mono">' + esc(k.target != null ? k.target : "-") + '</td><td class="border border-slate-300 p-1 text-center">' + esc(k.status || "-") + "</td></tr>";
+        }).join("");
+        blocks.push(
+          '<div class="mb-4"><h3 class="font-black text-sm border-b border-slate-800 pb-1 mb-2">5. مؤشرات الجودة وخطط التصحيح (CAPA)</h3>' +
+          '<p class="text-[11px] mb-1">نسبة الامتثال: <strong>' + a.quality.compliancePct + "%</strong> | خطط CAPA المفتوحة: <strong>" + a.quality.openCapaCount + "</strong></p>" +
+          '<table class="w-full border-collapse text-xs"><thead><tr class="bg-slate-100"><th class="border border-slate-400 p-1">المؤشر</th><th class="border border-slate-400 p-1">القيمة الفعلية</th><th class="border border-slate-400 p-1">الهدف</th><th class="border border-slate-400 p-1">الحالة</th></tr></thead><tbody>' +
+          (qRows || '<tr><td colspan="4" class="border p-2 text-center">لا توجد مؤشرات جودة مسجلة</td></tr>') +
+          "</tbody></table></div>"
+        );
+      }
+      if (sections.indexOf("lot") !== -1) {
+        var lotList = Array.isArray(st.lotArchive) ? st.lotArchive : Array.isArray(st.lotVerifications) ? st.lotVerifications : [];
+        var lotRows = lotList.slice(0, 12).map(function (l) {
+          return '<tr><td class="border border-slate-300 p-1">' + esc(l.testName || l.reagent || l.test_name || "-") + '</td><td class="border border-slate-300 p-1 text-center font-mono">' + esc(l.newLot || l.lot || "-") + '</td><td class="border border-slate-300 p-1 text-center font-mono">' + esc(l.date || l.createdAt || "-") + '</td><td class="border border-slate-300 p-1 text-center">' + esc(l.result || l.status || l.final_status || "مكتمل") + "</td></tr>";
+        }).join("");
+        blocks.push(
+          '<div class="mb-4"><h3 class="font-black text-sm border-b border-slate-800 pb-1 mb-2">6. سجل التحقق من التشغيلات (Lot-to-Lot Verification)</h3>' +
+          '<table class="w-full border-collapse text-xs"><thead><tr class="bg-slate-100"><th class="border border-slate-400 p-1">الفحص / الكاشف</th><th class="border border-slate-400 p-1">رقم التشغيلة</th><th class="border border-slate-400 p-1">التاريخ</th><th class="border border-slate-400 p-1">النتيجة</th></tr></thead><tbody>' +
+          (lotRows || '<tr><td colspan="4" class="border p-2 text-center">لا توجد سجلات تحقق من التشغيلات</td></tr>') +
+          "</tbody></table></div>"
+        );
+      }
 
       printArea.innerHTML =
         '<div dir="rtl" class="p-6 bg-white text-slate-900 font-sans">' +
@@ -1955,7 +1997,7 @@
     var items = [];
 
     // Quick actions
-    items.push({ type: "إجراء سريع", label: "فتح ماسح الباركود و QR", run: function () { if (typeof window.openBarcodeScannerModal === "function") window.openBarcodeScannerModal("search"); } });
+    items.push({ type: "إجراء سريع", label: "فتح ماسح الباركود و QR", run: function () { if (typeof window.openLiveBarcodeScanner === "function") window.openLiveBarcodeScanner("inventory_search"); else if (typeof window.openBarcodeScannerModal === "function") window.openBarcodeScannerModal("search"); } });
     items.push({ type: "إجراء سريع", label: "إنشاء ملف الاعتماد PDF والتوقيع الإلكتروني", run: function () { openAccreditationModal(false); } });
     items.push({ type: "إجراء سريع", label: "توليد أمر شراء تنبؤي عبر Gemini", run: function () { window.switchTab("aiAssistant"); setTimeout(function () { window.generateAutoProcurementPo(); }, 100); } });
 
@@ -2234,7 +2276,8 @@
       "}" +
       "@media (max-width: 767px) {" +
       "  body { padding-bottom: 4.5rem !important; }" +
-      "  #tlWorkspaceNav, #cloudSyncBtn, #adminPermissionsBtn, #auditLogHeaderBtn, #mobileQuickScanBtn, button[onclick*=\"openAIAssistant\"] { display: none !important; }" +
+      "  body:not(.tl-embedded) #tlWorkspaceNav, #cloudSyncBtn, #adminPermissionsBtn, #auditLogHeaderBtn, #mobileQuickScanBtn, button[onclick*=\"openAIAssistant\"] { display: none !important; }" +
+      "  body.tl-embedded #tlWorkspaceNav { overflow-x: auto; flex-wrap: nowrap !important; -webkit-overflow-scrolling: touch; }" +
       "  header > div { max-width: 100vw !important; overflow: hidden !important; }" +
       "  main { max-width: 100vw !important; overflow-x: clip !important; }" +
       "}" +

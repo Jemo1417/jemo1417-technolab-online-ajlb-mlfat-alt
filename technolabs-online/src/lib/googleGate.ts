@@ -308,6 +308,14 @@ export async function startGoogleGateSignIn(): Promise<GateCheckResult> {
 
 export async function consumePendingGateRedirect(): Promise<GateCheckResult | null> {
   const pending = readAndClearPendingGateRedirectFlag();
+  let employeeOAuthPending = false;
+  try {
+    employeeOAuthPending = Boolean(
+      typeof window !== "undefined" &&
+        window.sessionStorage.getItem("technolab_pending_oauth_provider_v1")
+    );
+  } catch {}
+  if (!pending && employeeOAuthPending) return null;
   const hasStoredGate = Boolean(readStoredGoogleGate()?.gateToken);
   if (!pending && hasStoredGate) return null;
   try {
@@ -453,20 +461,24 @@ export async function sendFirstLoginEmailOtp(pending2faToken?: string): Promise<
   warning?: string;
   error?: string;
 }> {
-  const res = await fetch("/api/auth/2fa/send-email-otp", {
-    method: "POST",
-    credentials: "include",
-    headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(pending2faToken ? { pending2faToken } : {}),
-  });
-  return (await res.json().catch(() => ({ success: false, error: "تعذر إرسال الرمز." }))) as {
-    success: boolean;
-    sent?: boolean;
-    resendConfigured?: boolean;
-    maskedEmail?: string;
-    warning?: string;
-    error?: string;
-  };
+  try {
+    const res = await fetch("/api/auth/2fa/send-email-otp", {
+      method: "POST",
+      credentials: "include",
+      headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(pending2faToken ? { pending2faToken } : {}),
+    });
+    return (await res.json().catch(() => ({ success: false, error: "تعذر إرسال الرمز." }))) as {
+      success: boolean;
+      sent?: boolean;
+      resendConfigured?: boolean;
+      maskedEmail?: string;
+      warning?: string;
+      error?: string;
+    };
+  } catch {
+    return { success: false, error: "تعذر الاتصال بالخادم لإرسال رمز التحقق." };
+  }
 }
 
 export async function setupTotp2fa(pending2faToken?: string): Promise<{
@@ -477,20 +489,24 @@ export async function setupTotp2fa(pending2faToken?: string): Promise<{
   accountLabel?: string;
   error?: string;
 }> {
-  const res = await fetch("/api/auth/2fa/totp/setup", {
-    method: "POST",
-    credentials: "include",
-    headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(pending2faToken ? { pending2faToken } : {}),
-  });
-  return (await res.json().catch(() => ({ success: false, error: "تعذر إعداد تطبيق المصادقة." }))) as {
-    success: boolean;
-    secret?: string;
-    otpauthUri?: string;
-    issuer?: string;
-    accountLabel?: string;
-    error?: string;
-  };
+  try {
+    const res = await fetch("/api/auth/2fa/totp/setup", {
+      method: "POST",
+      credentials: "include",
+      headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(pending2faToken ? { pending2faToken } : {}),
+    });
+    return (await res.json().catch(() => ({ success: false, error: "تعذر إعداد تطبيق المصادقة." }))) as {
+      success: boolean;
+      secret?: string;
+      otpauthUri?: string;
+      issuer?: string;
+      accountLabel?: string;
+      error?: string;
+    };
+  } catch {
+    return { success: false, error: "تعذر الاتصال بالخادم لإعداد تطبيق المصادقة." };
+  }
 }
 
 export async function verify2faActivation(params: {
@@ -510,52 +526,56 @@ export async function verify2faActivation(params: {
   adminToken?: string;
   error?: string;
 }> {
-  const res = await fetch("/api/auth/2fa/verify-activation", {
-    method: "POST",
-    credentials: "include",
-    headers: getGoogleGateHeaders(getSessionAuthHeaders({ "Content-Type": "application/json" })),
-    body: JSON.stringify({
-      method: params.method,
-      code: params.code.trim(),
-      deviceId: getOrCreateDeviceId(),
-      deviceName: detectFriendlyDeviceName(),
-      ...(params.pending2faToken ? { pending2faToken: params.pending2faToken } : {}),
-      ...(params.visitId ? { visitId: params.visitId } : {}),
-    }),
-  });
-  const data = (await res.json().catch(() => ({}))) as PersistentSessionPayload & {
-    success?: boolean;
-    activatedNow?: boolean;
-    activated?: boolean;
-    emailOtpEnabled?: boolean;
-    totpEnabled?: boolean;
-    backupCodes?: string[];
-    error?: string;
-  };
-  if (!res.ok || !data.success) {
-    return { success: false, error: data.error || "رمز التحقق غير صحيح." };
-  }
-  if (data.activatedNow && data.emp_id) {
-    const snapshot = savePersistentSession({ ...data, provider: "password" });
+  try {
+    const res = await fetch("/api/auth/2fa/verify-activation", {
+      method: "POST",
+      credentials: "include",
+      headers: getGoogleGateHeaders(getSessionAuthHeaders({ "Content-Type": "application/json" })),
+      body: JSON.stringify({
+        method: params.method,
+        code: params.code.trim(),
+        deviceId: getOrCreateDeviceId(),
+        deviceName: detectFriendlyDeviceName(),
+        ...(params.pending2faToken ? { pending2faToken: params.pending2faToken } : {}),
+        ...(params.visitId ? { visitId: params.visitId } : {}),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as PersistentSessionPayload & {
+      success?: boolean;
+      activatedNow?: boolean;
+      activated?: boolean;
+      emailOtpEnabled?: boolean;
+      totpEnabled?: boolean;
+      backupCodes?: string[];
+      error?: string;
+    };
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || "رمز التحقق غير صحيح." };
+    }
+    if (data.activatedNow && data.emp_id) {
+      const snapshot = savePersistentSession({ ...data, provider: "password" });
+      return {
+        success: true,
+        activatedNow: true,
+        activated: true,
+        emailOtpEnabled: data.emailOtpEnabled,
+        totpEnabled: data.totpEnabled,
+        backupCodes: data.backupCodes,
+        snapshot,
+        token: data.token || "",
+        adminToken: snapshot.isJamalAdmin ? data.adminToken || "" : "",
+      };
+    }
     return {
       success: true,
-      activatedNow: true,
-      activated: true,
+      activated: data.activated,
       emailOtpEnabled: data.emailOtpEnabled,
       totpEnabled: data.totpEnabled,
       backupCodes: data.backupCodes,
-      snapshot,
-      token: data.token || "",
-      adminToken: snapshot.isJamalAdmin ? data.adminToken || "" : "",
     };
+  } catch {
+    return { success: false, error: "تعذر الاتصال بالخادم لتأكيد رمز التحقق." };
   }
-  return {
-    success: true,
-    activated: data.activated,
-    emailOtpEnabled: data.emailOtpEnabled,
-    totpEnabled: data.totpEnabled,
-    backupCodes: data.backupCodes,
-  };
 }
 
 export async function requestEmployeeRecovery(identifier: string): Promise<{
@@ -568,22 +588,26 @@ export async function requestEmployeeRecovery(identifier: string): Promise<{
   warning?: string;
   error?: string;
 }> {
-  const res = await fetch("/api/auth/recovery/request", {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identifier: identifier.trim() }),
-  });
-  return (await res.json().catch(() => ({ success: false, error: "تعذر إرسال طلب الاستعادة." }))) as {
-    success: boolean;
-    sent?: boolean;
-    resendConfigured?: boolean;
-    maskedEmail?: string;
-    hasEmail?: boolean;
-    hasTotp?: boolean;
-    warning?: string;
-    error?: string;
-  };
+  try {
+    const res = await fetch("/api/auth/recovery/request", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identifier: identifier.trim() }),
+    });
+    return (await res.json().catch(() => ({ success: false, error: "تعذر إرسال طلب الاستعادة." }))) as {
+      success: boolean;
+      sent?: boolean;
+      resendConfigured?: boolean;
+      maskedEmail?: string;
+      hasEmail?: boolean;
+      hasTotp?: boolean;
+      warning?: string;
+      error?: string;
+    };
+  } catch {
+    return { success: false, error: "تعذر الاتصال بالخادم لإرسال طلب الاستعادة." };
+  }
 }
 
 export async function confirmEmployeeRecovery(params: {
@@ -593,16 +617,20 @@ export async function confirmEmployeeRecovery(params: {
   newPassword: string;
   confirmPassword: string;
 }): Promise<{ success: boolean; emp_id?: string; message?: string; error?: string }> {
-  const res = await fetch("/api/auth/recovery/confirm", {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  return (await res.json().catch(() => ({ success: false, error: "تعذر إعادة ضبط كلمة المرور." }))) as {
-    success: boolean;
-    emp_id?: string;
-    message?: string;
-    error?: string;
-  };
+  try {
+    const res = await fetch("/api/auth/recovery/confirm", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    return (await res.json().catch(() => ({ success: false, error: "تعذر إعادة ضبط كلمة المرور." }))) as {
+      success: boolean;
+      emp_id?: string;
+      message?: string;
+      error?: string;
+    };
+  } catch {
+    return { success: false, error: "تعذر الاتصال بالخادم لإعادة ضبط كلمة المرور." };
+  }
 }

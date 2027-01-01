@@ -516,7 +516,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     } finally {
       setCheckingInfra(false);
     }
-  }, []);
+  }, [adminHeaders]);
 
   const fetchAllAdminData = useCallback(async () => {
     try {

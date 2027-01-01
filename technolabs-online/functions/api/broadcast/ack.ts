@@ -34,7 +34,8 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
       ? (gov.broadcast.acknowledgedBy as Array<Record<string, unknown>>)
       : [];
     if (!acks.some((a) => String(a.emp_id || "") === empId)) {
-      acks.push({ emp_id: empId, name, acknowledgedAt: new Date().toLocaleString("en-GB") });
+      const nowLabel = new Date().toLocaleString("en-GB");
+      acks.push({ emp_id: empId, name, at: nowLabel, acknowledgedAt: nowLabel });
       gov.broadcast.acknowledgedBy = acks;
       await writeMasterStateEdge(env, { ...master, accessGovernance: gov });
     }

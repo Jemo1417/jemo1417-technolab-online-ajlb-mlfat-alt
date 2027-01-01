@@ -79,3 +79,19 @@ test("buildMultipartPdfEmailMime rejects missing recipients or empty PDF bytes",
     /PDF/i
   );
 });
+
+test("buildMultipartPdfEmailMime strips CRLF header injection from To, Cc, From, and boundary", () => {
+  const { mimeMessage } = buildMultipartPdfEmailMime({
+    to: ["user@example.com\r\nBcc: evil@attacker.com"],
+    cc: ["cc@example.com\nX-Evil: 1"],
+    fromEmail: "lab@example.com\r\nReply-To: evil@attacker.com",
+    subject: "Report",
+    bodyText: "Hello",
+    attachmentFilename: "report.pdf",
+    boundary: "safe\r\nBcc: evil@attacker.com",
+    pdfBytes: new Uint8Array([37, 80, 68, 70]),
+  });
+  assert.equal(mimeMessage.includes("\r\nBcc: evil@attacker.com"), false);
+  assert.equal(mimeMessage.includes("\nX-Evil: 1"), false);
+  assert.equal(mimeMessage.includes("\r\nReply-To:"), false);
+});

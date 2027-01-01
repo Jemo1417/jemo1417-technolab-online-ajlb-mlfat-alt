@@ -18,8 +18,16 @@ const STATIC_ASSETS = [
   "./clinical-ops.js",
   "./lab-automation.js?v=9.7",
   "./lab-pro-modules.js?v=9.7",
+  "./sync-turbo.js?v=1.0",
+  "./staff-role-tasks.js?v=1.0",
+  "./kpi-csv-import.js?v=1.0",
+  "./device-csv-import.js?v=1.0",
   "./staff-schedule-import.js?v=1.0",
-  "./pro-upgrade-suite.js?v=10.0",
+  "./lot-verification-rows.js?v=1.1",
+  "./kpi-threshold.js?v=1.0",
+  "./audit-log-filter.js?v=1.0",
+  "./fast-reagent-recognition.js?v=1.0",
+  "./pro-upgrade-suite.js?v=10.1",
   "./ocr-fallback.js?v=9.7",
   "./ocr/tesseract.min.js",
   "./ocr/worker.min.js",
@@ -28,7 +36,7 @@ const STATIC_ASSETS = [
   "./ocr/tesseract-core-lstm.wasm.js",
   "./ocr/tesseract-core-lstm.wasm",
   "./ocr/eng.traineddata.gz",
-  "./bridge.js?v=9.7",
+  "./bridge.js?v=10.1",
   "./technolab-logo.png",
   "./manifest.json"
 ];
@@ -127,7 +135,7 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || new Response("Offline", { status: 503, statusText: "Service Unavailable" }));
       return cached || fetchPromise;
     })
   );

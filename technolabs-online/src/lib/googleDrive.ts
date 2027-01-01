@@ -104,6 +104,10 @@ export function getDriveAccessToken(): string | null {
   return cachedAccessToken;
 }
 
+export function clearDriveAccessToken(): void {
+  cachedAccessToken = null;
+}
+
 export async function signOutGoogleDrive(): Promise<void> {
   const tokenToRevoke = cachedAccessToken;
   cachedAccessToken = null;
@@ -129,6 +133,7 @@ export async function signInGoogleOwnerForRecovery(): Promise<{
 }> {
   const ownerProvider = new GoogleAuthProvider();
   ownerProvider.setCustomParameters({ prompt: "select_account" });
+  cachedAccessToken = null;
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, ownerProvider);

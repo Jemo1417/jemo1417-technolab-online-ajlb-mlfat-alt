@@ -87,3 +87,139 @@ test("buildOpenApiV2Spec returns valid OpenAPI 3.1.0 contract covering all core 
   assert.ok(spec.paths["/lot-verifications"]);
   assert.ok(spec.paths["/sync/changes"]);
 });
+
+test("createApiV2Router HTTP integration enforces optimistic concurrency, governance lock, cold-chain validation, SHA-256 lot seal, and broadcasts sync", async () => {
+  const express = (await import("express")).default;
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { createApiV2Router } = await import("./apiV2");
+  const { readStoredDatabase, saveMasterState } = await import("./stateStore");
+
+  const dbFile = path.resolve(process.cwd(), ".data", "db.json");
+  const prevDb = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, "utf8") : null;
+  const broadcasted: string[] = [];
+
+  try {
+    saveMasterState(
+      {
+        staff: [{ emp_id: "32726", name: "Jamal", role: "admin" }, { emp_id: "44001", name: "Sara", role: "staff" }],
+        inventory: [],
+        accessGovernance: {
+          globalPolicy: { globalReadOnly: { enabled: true, reason: "Locked for audit" } },
+        },
+        _stateVersion: 1,
+        _syncChanges: [],
+      },
+      { trustedAdmin: true }
+    );
+
+    const app = express();
+    app.use(express.json());
+    const noop: import("express").RequestHandler = (_req, res) => res.json({ ok: true });
+    app.use(
+      "/api/v2",
+      createApiV2Router({
+        requireSession: (req, _res, next) => {
+          const isStaff = req.headers["x-test-role"] === "staff";
+          (req as { authSession?: { empId: string; role: string; isAdmin: boolean } }).authSession = isStaff
+            ? { empId: "44001", role: "staff", isAdmin: false }
+            : { empId: "32726", role: "admin", isAdmin: true };
+          next();
+        },
+        handleOAuthLogin: noop,
+        handleRefreshSession: noop,
+        handleLogout: noop,
+        handleListDevices: noop,
+        handleRevokeDevice: noop,
+        broadcastSyncUpdate: (info) => broadcasted.push(info.reason),
+      })
+    );
+
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = server.address() as import("node:net").AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v2`;
+
+    try {
+      const health = await fetch(`${baseUrl}/health`);
+      assert.equal(health.status, 200);
+
+      // Staff blocked by globalReadOnly
+      const blocked = await fetch(`${baseUrl}/inventory`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-test-role": "staff" },
+        body: JSON.stringify({ name: "Blocked Reagent" }),
+      });
+      assert.equal(blocked.status, 403);
+
+      // Admin optimistic concurrency conflict (expectedVersion=99 != 1)
+      const conflict = await fetch(`${baseUrl}/inventory`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Glucose", expectedVersion: 99 }),
+      });
+      assert.equal(conflict.status, 409);
+
+      // Admin creates inventory item
+      const created = await fetch(`${baseUrl}/inventory`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "inv_1", name: "Glucose", pack_size: 4, lab_boxes: 2, lab_carts: 0, expectedVersion: 1 }),
+      });
+      assert.equal(created.status, 201);
+      assert.ok(broadcasted.includes("v2_inventory_create"));
+
+      // Invalid cold-chain range (minC > maxC) -> 400
+      const badTemp = await fetch(`${baseUrl}/cold-chain/readings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fridgeId: "F1", tempC: 4, minC: 8, maxC: 2 }),
+      });
+      assert.equal(badTemp.status, 400);
+
+      // Critical result create + read-back SLA
+      const cr = await fetch(`${baseUrl}/critical-results`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "cr_1", test: "K+", value: "6.5" }),
+      });
+      assert.equal(cr.status, 201);
+      const rb = await fetch(`${baseUrl}/critical-results/cr_1/read-back`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ readBackBy: "Dr. Ali" }),
+      });
+      assert.equal(rb.status, 200);
+      const rbBody = (await rb.json()) as { item: { status: string; slaSeconds: number } };
+      assert.equal(rbBody.item.status, "read_back_confirmed");
+      assert.equal(typeof rbBody.item.slaSeconds, "number");
+
+      // Lot verification gets SHA-256 seal
+      const lot = await fetch(`${baseUrl}/lot-verifications`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ testName: "Glucose", newLot: "L2" }),
+      });
+      assert.equal(lot.status, 201);
+      const lotBody = (await lot.json()) as { item: { verificationSeal: string } };
+      assert.match(lotBody.item.verificationSeal, /^TL-LOT-[A-F0-9]{16}$/);
+
+      // Incremental sync feed returns all recorded changes
+      const changes = await fetch(`${baseUrl}/sync/changes?since=0&limit=10`);
+      assert.equal(changes.status, 200);
+      const changesBody = (await changes.json()) as { changes: unknown[] };
+      assert.equal(changesBody.changes.length, 4);
+      assert.ok(readStoredDatabase().master_state);
+    } finally {
+      server.close();
+    }
+  } finally {
+    await new Promise((r) => setTimeout(r, 40));
+    if (prevDb === null) {
+      if (fs.existsSync(dbFile)) fs.unlinkSync(dbFile);
+    } else {
+      fs.writeFileSync(dbFile, prevDb, "utf8");
+    }
+  }
+});

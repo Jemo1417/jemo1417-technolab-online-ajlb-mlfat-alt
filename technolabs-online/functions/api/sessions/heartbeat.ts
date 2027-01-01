@@ -15,11 +15,14 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
     const empId = session.empId;
     const now = Date.now();
     const entry = {
+      sessionId: String(body.sessionId || `${empId}_${now}`).slice(0, 80),
       emp_id: empId,
       name: String(body.name || empId).trim().slice(0, 80),
       role: session.role || "staff",
+      section: String(body.section || "").slice(0, 60),
       activeWorkspace: String(body.activeWorkspace || "technolabs").slice(0, 40),
       activeTab: String(body.activeTab || body.activeScreen || "inventory").slice(0, 40),
+      activeScreen: String(body.activeScreen || body.activeTab || "inventory").slice(0, 40),
       lastSeenMs: now,
       lastSeenAt: new Date(now).toLocaleTimeString("en-GB"),
       userAgent: (request.headers.get("user-agent") || "").slice(0, 120),

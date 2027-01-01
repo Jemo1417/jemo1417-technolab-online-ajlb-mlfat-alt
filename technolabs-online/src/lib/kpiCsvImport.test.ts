@@ -116,3 +116,11 @@ test("mergeKpiListFromCsv safely rejects empty or header-only CSV without mutati
   assert.equal(headerOnly.kpis.length, BASE_KPIS.length);
   assert.ok(headerOnly.errors.length > 0);
 });
+
+test("mergeKpiListFromCsv does not misclassify Arabic words containing د as unit min", () => {
+  const res = mergeKpiListFromCsv(BASE_KPIS, "رمز المؤشر,اسم المؤشر,القراءة الفعلية,الهدف\nT-99,معدل الأخطاء,هدف 5,حد 10");
+  assert.equal(res.importedCount, 1);
+  const added = res.kpis.find((k) => k.code === "T-99");
+  assert.ok(added);
+  assert.notEqual(added!.unit, "min");
+});

@@ -331,8 +331,8 @@ function classifyInventoryItem(
       ? Math.max(0, Number(raw.quantity) || 0)
       : Math.max(0, Number(raw.lab_boxes || 0) * pack + Number(raw.lab_carts || 0));
   const minThreshold =
-    raw.minThreshold !== undefined && raw.minThreshold !== null
-      ? Math.max(0, Number(raw.minThreshold) || 1)
+    raw.minThreshold !== undefined && raw.minThreshold !== null && String(raw.minThreshold).trim() !== ""
+      ? Number.isFinite(Number(raw.minThreshold)) ? Math.max(0, Number(raw.minThreshold)) : 2
       : Math.max(1, Number(raw.min_level || raw.minLevel || 2));
 
   const expiryDate = normalizeDateKey(raw.expiryDate ?? raw.expiry) || "—";
@@ -576,7 +576,9 @@ function normalizeEqaRecord(raw: Record<string, unknown>, idx: number): EqaQuali
   const peerMean = Number(raw.peerMean ?? raw.mean ?? labValue);
   const peerSd = Math.abs(Number(raw.peerSd ?? raw.sd ?? 1)) || 1;
   const computedSdi = Number(((labValue - peerMean) / peerSd).toFixed(2));
-  const sdi = Number.isFinite(Number(raw.sdi)) ? Number(Number(raw.sdi).toFixed(2)) : computedSdi;
+  const rawSdiProvided =
+    raw.sdi !== undefined && raw.sdi !== null && String(raw.sdi).trim() !== "" && Number.isFinite(Number(raw.sdi));
+  const sdi = rawSdiProvided ? Number(Number(raw.sdi).toFixed(2)) : computedSdi;
   const absSdi = Math.abs(sdi);
 
   let status: EqaQualityRow["status"] = "ACCEPTABLE";
@@ -616,7 +618,10 @@ function normalizeCriticalRecord(raw: Record<string, unknown>, idx: number, ref:
     normalizeDateKey(raw.createdAtMs ?? raw.time ?? raw.date ?? raw.created_at) || formatIsoDate(ref);
   const slaLimitMinutes = Math.max(1, Number(raw.slaMinutes || 15));
 
-  let responseMinutes = Number(raw.responseMinutes ?? raw.tatMinutes);
+  const rawResp = raw.responseMinutes ?? raw.tatMinutes;
+  const hasExplicitResp =
+    rawResp !== undefined && rawResp !== null && String(rawResp).trim() !== "" && Number.isFinite(Number(rawResp));
+  let responseMinutes = hasExplicitResp ? Number(rawResp) : NaN;
   if (!Number.isFinite(responseMinutes)) {
     const createdMs = Number(raw.createdAtMs);
     const ackMs = typeof raw.acknowledgedAt === "string" ? Date.parse(raw.acknowledgedAt) : NaN;

@@ -168,3 +168,27 @@ test("buildThermalLabelHtml outputs escaped RTL sticker markup with barcode & on
   assert.match(html, /2026-12-16/);
   assert.match(html, /Jamal &lt;Admin&gt;/);
 });
+
+test("evaluateEqaSubmission rejects non-numeric/zero SD and parseInstrumentImportData ignores empty CSV mean/result cells", () => {
+  const badEqa = evaluateEqaSubmission({
+    program: "CAP",
+    cycle: "2026-Q4",
+    analyte: "K+",
+    labValue: Number.NaN,
+    peerMean: 4.0,
+    peerSd: 0,
+  });
+  assert.equal(badEqa.status, "REVIEW");
+  assert.notEqual(badEqa.status, "ACCEPTABLE");
+
+  const csv = [
+    "Test,Result,Mean,SD,Lot",
+    "EmptyResult,,100,2,L1",
+    "EmptyMean,105,,2,L2",
+  ].join("\n");
+  const parsed = parseInstrumentImportData(csv);
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0].testName, "EmptyMean");
+  assert.equal(parsed.rows[0].mean, 105);
+  assert.equal(parsed.rejectedCount, 0);
+});

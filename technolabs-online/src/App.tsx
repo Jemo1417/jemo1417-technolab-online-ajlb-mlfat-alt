@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import {
   clearPersistentSession,
   getSessionAuthHeaders,
+  logoutPersistentSession,
   readStoredAdminToken,
   readStoredAuthSnapshot,
   readStoredRefreshToken,
@@ -915,12 +916,12 @@ function AppShell() {
 
   useEffect(() => {
     if (!isAdminAuthorized && (activeTab === "devops" || activeTab === "adminDrive")) {
-      setActiveTab("technolabs");
+      selectWorkspaceTab("technolabs");
       setChatRole("quality");
       return;
     }
     if (!isAdminAuthorized && visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === activeTab)) {
-      setActiveTab(visibleTabs[0].id);
+      selectWorkspaceTab(visibleTabs[0].id);
     }
   }, [isAdminAuthorized, activeTab, visibleTabs]);
 
@@ -1202,14 +1203,14 @@ function AppShell() {
             </p>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 try {
                   technolabsFrameRef.current?.contentWindow?.postMessage(
                     { type: "TECHNOLAB_FORCE_LOGOUT", reason: "" },
                     window.location.origin
                   );
                 } catch {}
-                window.sessionStorage.removeItem("technolab_auth_session_v1");
+                await logoutPersistentSession();
                 window.location.reload();
               }}
               className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"

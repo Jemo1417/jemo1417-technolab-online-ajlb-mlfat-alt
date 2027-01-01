@@ -141,3 +141,12 @@ test("normalizeExpiryDate handles multiple clinical date formats", () => {
   assert.equal(normalizeExpiryDate("09/2027"), "2027-09-30");
   assert.equal(normalizeExpiryDate("NOV 2027"), "2027-11-30");
 });
+
+test("parseInventoryBarcode does not mistake AI 11 production date for expiry or truncate LOT on digits like 1725", () => {
+  const onlyProd = parseInventoryBarcode("(01)00884999038110(11)250101(10)LOT1725", "data_matrix");
+  assert.equal(onlyProd.expiryDate, "");
+  assert.equal(onlyProd.lotNumber, "LOT1725");
+
+  const unparenLot = parseInventoryBarcode("010088499903811010LOT1725", "data_matrix");
+  assert.equal(unparenLot.lotNumber, "LOT1725");
+});

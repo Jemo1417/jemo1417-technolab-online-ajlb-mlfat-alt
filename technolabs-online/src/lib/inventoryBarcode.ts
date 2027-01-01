@@ -190,7 +190,7 @@ function parseGs1Segments(rawCleaned: string): {
       if (ai && val) map.set(ai, val);
     }
     const gtin = map.get("01") || map.get("02") || "";
-    const expiry = formatGs1Date(map.get("17") || map.get("11") || "");
+    const expiry = formatGs1Date(map.get("17") || "");
     const lot = map.get("10") || "";
     const serial = map.get("21") || "";
     if (gtin || expiry || lot || serial) {
@@ -225,7 +225,6 @@ function parseGs1Segments(rawCleaned: string): {
       if ((cleaned.startsWith("17", idx) || cleaned.startsWith("11", idx)) && idx + 8 <= cleaned.length && /^\d{6}$/.test(cleaned.slice(idx + 2, idx + 8))) {
         const parsed = formatGs1Date(cleaned.slice(idx + 2, idx + 8));
         if (cleaned.startsWith("17", idx) && parsed) expiry = parsed;
-        else if (!expiry && parsed) expiry = parsed;
         idx += 8;
         continue;
       }
@@ -233,8 +232,11 @@ function parseGs1Segments(rawCleaned: string): {
         idx += 2;
         let endIdx = cleaned.indexOf(FNC1, idx);
         if (endIdx === -1) {
-          const nextMatch = cleaned.slice(idx).search(/(?:01|02|17|11|21)\d{2}/);
-          endIdx = nextMatch !== -1 ? idx + nextMatch : cleaned.length;
+          const rest = cleaned.slice(idx);
+          const nextDateAi = rest.search(/(?:17|11)\d{2}(?:0[1-9]|1[0-2])(?:0[0-9]|[12]\d|3[01])/);
+          const nextGtinAi = rest.search(/0[12]\d{14}/);
+          const candidates = [nextDateAi, nextGtinAi].filter((n) => n > 0);
+          endIdx = candidates.length > 0 ? idx + Math.min(...candidates) : cleaned.length;
         }
         lot = cleaned.slice(idx, endIdx).replace(new RegExp(FNC1, "g"), "").trim();
         idx = endIdx;

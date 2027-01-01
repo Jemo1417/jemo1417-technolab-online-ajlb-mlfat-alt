@@ -384,6 +384,7 @@ export function resolveEffectiveAccessEdge(
     for (const f of FEATURE_FLAG_KEYS) features[f] = true;
     return {
       empId,
+      emp_id: empId,
       role: "admin",
       isPrimaryAdmin: true,
       suspended: false,
@@ -399,6 +400,8 @@ export function resolveEffectiveAccessEdge(
       screens,
       features,
       broadcast: config.broadcast,
+      broadcastAcknowledged: true,
+      policyUpdatedAt: config.updatedAt || "",
       adminDisplayName: safeAdminDisplayName,
       reasons: { workspaces: {}, screens: {}, features: {} },
     };
@@ -444,8 +447,16 @@ export function resolveEffectiveAccessEdge(
     features[f] = val;
   }
 
+  const broadcastAcknowledged = Boolean(
+    empId &&
+      config.broadcast &&
+      Array.isArray(config.broadcast.acknowledgedBy) &&
+      config.broadcast.acknowledgedBy.some((a) => String((a as { emp_id?: string })?.emp_id || "") === empId)
+  );
+
   return {
     empId,
+    emp_id: empId,
     role,
     isPrimaryAdmin: false,
     suspended: Boolean(override?.suspended),
@@ -461,6 +472,8 @@ export function resolveEffectiveAccessEdge(
     screens,
     features,
     broadcast: config.broadcast,
+    broadcastAcknowledged,
+    policyUpdatedAt: config.updatedAt || "",
     adminDisplayName: safeAdminDisplayName,
     reasons: { workspaces: {}, screens: {}, features: {} },
   };
@@ -488,10 +501,24 @@ export async function readMasterStateEdge(env: EdgeEnv): Promise<Record<string, 
   return {};
 }
 
+function computeMetaHashEdge(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${(h >>> 0).toString(16).padStart(8, "0")}_${text.length.toString(16)}`;
+}
+
 export async function writeMasterStateEdge(env: EdgeEnv, nextState: Record<string, unknown>): Promise<void> {
   const serialized = JSON.stringify(nextState);
+  const versionHash = computeMetaHashEdge(serialized);
+  const updatedAt = new Date().toISOString();
   if (env.TECHNOLAB_KV) {
-    await env.TECHNOLAB_KV.put("master_state", serialized);
+    await Promise.all([
+      env.TECHNOLAB_KV.put("master_state", serialized),
+      env.TECHNOLAB_KV.put("master_state_meta", JSON.stringify({ empty: false, versionHash, updatedAt })),
+    ]);
   }
   if (env.DB) {
     try {
@@ -975,7 +1002,12 @@ export async function signAdminTokenEdge(env: EdgeEnv, empId = DEFAULT_ADMIN_EMP
   return `${payload}.${sig}`;
 }
 
-export async function signUserSessionEdge(env: EdgeEnv, empId: string, role: string): Promise<string> {
+export async function signUserSessionEdge(
+  env: EdgeEnv,
+  empId: string,
+  role: string,
+  tokenVersion?: number
+): Promise<string> {
   const secret = resolveEdgeSecret(env);
   if (!secret) {
     throw new Error("ADMIN_SESSION_SECRET must be configured in production.");
@@ -983,6 +1015,11 @@ export async function signUserSessionEdge(env: EdgeEnv, empId: string, role: str
   const cleanEmp = String(empId || "").trim();
   const cleanRole = String(role || "staff").trim().toLowerCase().replace(/[^a-z_]/g, "") || "staff";
   const exp = Date.now() + 12 * 60 * 60 * 1000;
+  if (typeof tokenVersion === "number" && Number.isInteger(tokenVersion) && tokenVersion >= 0) {
+    const payload = `${cleanEmp}.${cleanRole}.${exp}.${tokenVersion}`;
+    const sig = await hmacSignHex(secret, payload);
+    return `${payload}.${sig}`;
+  }
   const payload = `${cleanEmp}.${cleanRole}.${exp}`;
   const sig = await hmacSignHex(secret, payload);
   return `${payload}.${sig}`;
@@ -993,6 +1030,7 @@ export interface VerifiedEdgeSession {
   empId?: string;
   role?: string;
   isAdmin?: boolean;
+  tokenVersion?: number;
 }
 
 export async function verifySessionEdge(env: EdgeEnv, request: Request): Promise<VerifiedEdgeSession> {
@@ -1011,7 +1049,23 @@ export async function verifySessionEdge(env: EdgeEnv, request: Request): Promise
 
   for (const token of candidates) {
     const parts = token.split(".");
-    if (parts.length === 4) {
+    if (parts.length === 5) {
+      const [empId, role, expStr, tvStr, sig] = parts;
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(empId) || !/^[a-z_]{1,24}$/.test(role) || !/^\d+$/.test(tvStr)) continue;
+      const exp = Number(expStr);
+      const tokenVersion = Number(tvStr);
+      if (!Number.isFinite(exp) || exp < Date.now() || !Number.isSafeInteger(tokenVersion)) continue;
+      const expected = await hmacSignHex(secret, `${empId}.${role}.${expStr}.${tvStr}`);
+      if (await timingSafeEqualStr(sig, expected)) {
+        return {
+          valid: true,
+          empId,
+          role,
+          isAdmin: empId === DEFAULT_ADMIN_EMP_ID && role === "admin",
+          tokenVersion,
+        };
+      }
+    } else if (parts.length === 4) {
       const [empId, role, expStr, sig] = parts;
       if (!/^[a-zA-Z0-9_-]{1,32}$/.test(empId) || !/^[a-z_]{1,24}$/.test(role)) continue;
       const exp = Number(expStr);
@@ -1023,6 +1077,7 @@ export async function verifySessionEdge(env: EdgeEnv, request: Request): Promise
           empId,
           role,
           isAdmin: empId === DEFAULT_ADMIN_EMP_ID && role === "admin",
+          tokenVersion: 0,
         };
       }
     } else if (parts.length === 3) {
@@ -1032,7 +1087,7 @@ export async function verifySessionEdge(env: EdgeEnv, request: Request): Promise
       if (!Number.isFinite(exp) || exp < Date.now()) continue;
       const expected = await hmacSignHex(secret, `${empId}.${expStr}`);
       if (await timingSafeEqualStr(sig, expected)) {
-        return { valid: true, empId, role: "admin", isAdmin: true };
+        return { valid: true, empId, role: "admin", isAdmin: true, tokenVersion: 0 };
       }
     }
   }

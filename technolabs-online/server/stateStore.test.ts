@@ -73,3 +73,47 @@ test("mergeProtectedStateFields blocks untrusted syncs from modifying passwords,
   );
   assert.deepEqual(afterReset.staffPasswords, {});
 });
+
+test("mergeProtectedStateFields preserves all internal security/sync keys across untrusted and trusted syncs", () => {
+  const existing = {
+    staff: [{ emp_id: "32726", name: "Jamal", role: "admin" }],
+    _deviceSessions: [{ sessionId: "ds_1", empId: "32726" }],
+    _staff2fa: { "32726": { activated: true, totpSecret: "S" } },
+    _oauthLinks: { "google:sub": { empId: "32726" } },
+    _trustedGoogleDevices: [{ gateId: "gt_1" }],
+    _tokenVersions: { "32726": 2 },
+    _syncChanges: [{ cursor: 5 }],
+    _stateVersion: 5,
+    _visitLogs: [{ visitId: "v_1" }],
+    _pendingOtps: [{ id: "o_1" }],
+  };
+
+  const untrusted = mergeProtectedStateFields(
+    existing,
+    {
+      inventory: [{ id: 1 }],
+      _deviceSessions: [],
+      _staff2fa: {},
+      _tokenVersions: {},
+    },
+    { trustedAdmin: false }
+  );
+  assert.deepEqual(untrusted._deviceSessions, existing._deviceSessions);
+  assert.deepEqual(untrusted._staff2fa, existing._staff2fa);
+  assert.deepEqual(untrusted._oauthLinks, existing._oauthLinks);
+  assert.deepEqual(untrusted._trustedGoogleDevices, existing._trustedGoogleDevices);
+  assert.deepEqual(untrusted._tokenVersions, existing._tokenVersions);
+  assert.deepEqual(untrusted._syncChanges, existing._syncChanges);
+  assert.equal(untrusted._stateVersion, 5);
+  assert.deepEqual(untrusted._visitLogs, existing._visitLogs);
+  assert.deepEqual(untrusted._pendingOtps, existing._pendingOtps);
+
+  // Trusted update omitting internal keys must also retain them
+  const trustedOmit = mergeProtectedStateFields(
+    existing,
+    { inventory: [{ id: 2 }] },
+    { trustedAdmin: true }
+  );
+  assert.deepEqual(trustedOmit._deviceSessions, existing._deviceSessions);
+  assert.deepEqual(trustedOmit._tokenVersions, existing._tokenVersions);
+});

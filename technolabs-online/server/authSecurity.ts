@@ -80,7 +80,7 @@ export function isPasswordHash(value: unknown): boolean {
 }
 
 export function hashPassword(plain: string): string {
-  const clean = String(plain || "");
+  const clean = String(plain || "").trim();
   if (!clean) {
     throw new Error("Password cannot be empty.");
   }
@@ -170,11 +170,17 @@ export function createUserSessionToken(
   role: string,
   secret: string,
   nowMs: number = Date.now(),
-  ttlMs: number = 12 * 60 * 60 * 1000
+  ttlMs: number = 12 * 60 * 60 * 1000,
+  tokenVersion?: number
 ): string {
   const cleanEmp = String(empId || "").trim();
   const cleanRole = String(role || "staff").trim().toLowerCase().replace(/[^a-z_]/g, "") || "staff";
   const exp = nowMs + ttlMs;
+  if (typeof tokenVersion === "number" && Number.isInteger(tokenVersion) && tokenVersion >= 0) {
+    const payload = `${cleanEmp}.${cleanRole}.${exp}.${tokenVersion}`;
+    const sig = crypto.createHmac("sha256", secret).update(payload).digest("hex");
+    return `${payload}.${sig}`;
+  }
   const payload = `${cleanEmp}.${cleanRole}.${exp}`;
   const sig = crypto.createHmac("sha256", secret).update(payload).digest("hex");
   return `${payload}.${sig}`;
@@ -185,6 +191,7 @@ export interface VerifiedUserSession {
   empId?: string;
   role?: string;
   isAdmin?: boolean;
+  tokenVersion?: number;
 }
 
 export function verifyUserSessionToken(
@@ -196,6 +203,26 @@ export function verifyUserSessionToken(
     return { valid: false };
   }
   const parts = token.trim().split(".");
+
+  // 5-part versioned token: empId.role.exp.tv.sig
+  if (parts.length === 5) {
+    const [empId, role, expStr, tvStr, providedSig] = parts;
+    if (!VALID_EMP_ID_RE.test(empId)) return { valid: false };
+    if (!/^[a-z_]{1,24}$/.test(role)) return { valid: false };
+    if (!/^\d+$/.test(tvStr)) return { valid: false };
+    const exp = Number(expStr);
+    const tokenVersion = Number(tvStr);
+    if (!Number.isFinite(exp) || exp < nowMs || !Number.isSafeInteger(tokenVersion)) return { valid: false };
+    const expectedSig = crypto
+      .createHmac("sha256", secret)
+      .update(`${empId}.${role}.${expStr}.${tvStr}`)
+      .digest("hex");
+    if (!timingSafeSha256Equal(providedSig, expectedSig)) {
+      return { valid: false };
+    }
+    const isAdmin = empId === DEFAULT_ADMIN_EMP_ID && role === "admin";
+    return { valid: true, empId, role, isAdmin, tokenVersion };
+  }
 
   // 4-part unified token: empId.role.exp.sig
   if (parts.length === 4) {
@@ -241,7 +268,7 @@ interface FailureRecord {
 
 export class AuthRateLimiter {
   private failureMap = new Map<string, FailureRecord>();
-  private hitMap = new Map<string, number[]>();
+  private hitMap = new Map<string, { timestamps: number[]; windowMs: number }>();
 
   isLocked(key: string, nowMs: number = Date.now()): { locked: boolean; retryAfterSec?: number } {
     const rec = this.failureMap.get(key);
@@ -284,6 +311,15 @@ export class AuthRateLimiter {
       };
     }
     this.failureMap.set(key, { failures, lockedUntilMs: 0 });
+    if (this.failureMap.size > 5000) {
+      for (const [k, rec] of this.failureMap.entries()) {
+        if (rec.lockedUntilMs > 0 && rec.lockedUntilMs <= nowMs) {
+          this.failureMap.delete(k);
+        } else if (rec.lockedUntilMs === 0 && rec.failures.every((ts) => ts <= cutoff)) {
+          this.failureMap.delete(k);
+        }
+      }
+    }
     return { locked: false, remaining: maxAttempts - failures.length };
   }
 
@@ -298,20 +334,22 @@ export class AuthRateLimiter {
     nowMs: number = Date.now()
   ): { allowed: boolean; retryAfterSec?: number } {
     const cutoff = nowMs - windowMs;
-    const timestamps = (this.hitMap.get(key) || []).filter((ts) => ts > cutoff);
+    const entry = this.hitMap.get(key);
+    const timestamps = (entry?.timestamps || []).filter((ts) => ts > cutoff);
     if (timestamps.length >= maxHits) {
       const oldest = timestamps[0];
       const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
-      this.hitMap.set(key, timestamps);
+      this.hitMap.set(key, { timestamps, windowMs });
       return { allowed: false, retryAfterSec };
     }
     timestamps.push(nowMs);
-    this.hitMap.set(key, timestamps);
+    this.hitMap.set(key, { timestamps, windowMs });
     if (this.hitMap.size > 5000) {
-      for (const [k, vals] of this.hitMap.entries()) {
-        const fresh = vals.filter((ts) => ts > cutoff);
+      for (const [k, rec] of this.hitMap.entries()) {
+        const entryCutoff = nowMs - rec.windowMs;
+        const fresh = rec.timestamps.filter((ts) => ts > entryCutoff);
         if (fresh.length === 0) this.hitMap.delete(k);
-        else this.hitMap.set(k, fresh);
+        else this.hitMap.set(k, { timestamps: fresh, windowMs: rec.windowMs });
       }
     }
     return { allowed: true };

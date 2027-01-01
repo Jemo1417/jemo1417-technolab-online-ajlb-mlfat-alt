@@ -191,4 +191,47 @@ test("verifyOAuthIdToken verifies Firebase Google, Firebase Apple, Native Apple,
   });
   assert.equal(resTampered.valid, false);
   assert.equal(resTampered.error, "INVALID_SIGNATURE");
+
+  // 7. Empty appleClientIds must reject instead of bypassing aud check
+  const resAppleNoAudConfig = await verifyOAuthIdToken(nativeAppleToken, {
+    appleClientIds: [],
+    jwkFetcher,
+  });
+  assert.equal(resAppleNoAudConfig.valid, false);
+  assert.equal(resAppleNoAudConfig.error, "INVALID_APPLE_AUDIENCE");
+
+  // 8. Firebase unsupported sign_in_provider rejected even when expectedProvider is set
+  const fbPasswordToken = createSignedJwt(
+    {
+      iss: "https://securetoken.google.com/test-38250",
+      aud: "test-38250",
+      sub: "uid-pwd-1",
+      email: "user@example.com",
+      email_verified: true,
+      iat: nowSec - 10,
+      exp: nowSec + 3600,
+      firebase: { sign_in_provider: "password" },
+    },
+    privateKey
+  );
+  const resBadProvider = await verifyOAuthIdToken(fbPasswordToken, {
+    expectedProvider: "google",
+    firebaseProjectId: "test-38250",
+    jwkFetcher,
+  });
+  assert.equal(resBadProvider.valid, false);
+  assert.equal(resBadProvider.error, "UNSUPPORTED_FIREBASE_PROVIDER");
+
+  // 9. JSON-keyed PII redaction and CORS X-2FA-Token
+  const jsonRedacted = sanitizeAiContextBlock({ MRN: "882193", "Patient Name": "Ahmed Ali", test: "Glucose" }, 200);
+  assert.doesNotMatch(jsonRedacted, /882193/);
+  assert.doesNotMatch(jsonRedacted, /Ahmed Ali/);
+  const parsedRedacted = JSON.parse(jsonRedacted) as Record<string, string>;
+  assert.equal(parsedRedacted.MRN, "[REDACTED_PATIENT]");
+  assert.equal(parsedRedacted["Patient Name"], "[REDACTED_PATIENT]");
+  assert.equal(parsedRedacted.test, "Glucose");
+  const corsAllowed = buildCorsHeaders(
+    new Request("https://technolabs.online/api/health", { headers: { Origin: "https://technolabs.online" } })
+  );
+  assert.match(corsAllowed["Access-Control-Allow-Headers"], /X-2FA-Token/);
 });

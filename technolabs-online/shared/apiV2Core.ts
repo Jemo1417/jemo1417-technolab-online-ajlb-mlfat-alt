@@ -82,7 +82,7 @@ export function evaluateColdChainReading(
   minC: number,
   maxC: number
 ): { inRange: boolean; status: "normal" | "warning" | "excursion" } {
-  if (!Number.isFinite(tempC) || !Number.isFinite(minC) || !Number.isFinite(maxC)) {
+  if (!Number.isFinite(tempC) || !Number.isFinite(minC) || !Number.isFinite(maxC) || minC > maxC) {
     return { inRange: false, status: "excursion" };
   }
   if (tempC < minC || tempC > maxC) {

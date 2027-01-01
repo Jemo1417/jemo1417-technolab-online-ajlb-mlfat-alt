@@ -30,21 +30,37 @@ export function openSyncQueueDb(): Promise<IDBDatabase> {
 export async function queueOfflineAdjustment(item: { type: string; payload: any }): Promise<number> {
   const db = await openSyncQueueDb();
   return new Promise((resolve, reject) => {
+    let insertedId = 0;
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     const request = store.add({
       ...item,
       timestamp: new Date().toISOString(),
     });
-    request.onsuccess = () => resolve(request.result as number);
+    request.onsuccess = () => {
+      insertedId = request.result as number;
+    };
     request.onerror = () => reject(request.error);
+    tx.oncomplete = () => {
+      db.close();
+      resolve(insertedId);
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || request.error);
+    };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error || new Error("IndexedDB transaction aborted"));
+    };
   });
 }
 
 export async function getQueuedAdjustments(): Promise<SyncQueueItem[]> {
   try {
     const db = await openSyncQueueDb();
-    return new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
+      let items: SyncQueueItem[] = [];
       const tx = db.transaction(STORE_NAME, "readonly");
       const store = tx.objectStore(STORE_NAME);
       const request = store.getAll();
@@ -52,15 +68,28 @@ export async function getQueuedAdjustments(): Promise<SyncQueueItem[]> {
         const keysReq = store.getAllKeys();
         keysReq.onsuccess = () => {
           const keys = keysReq.result;
-          const items = (request.result || []).map((val: any, idx: number) => ({
+          items = (request.result || []).map((val: any, idx: number) => ({
             ...val,
             id: keys[idx],
           }));
-          resolve(items);
         };
-        keysReq.onerror = () => resolve(request.result || []);
+        keysReq.onerror = () => {
+          items = request.result || [];
+        };
       };
       request.onerror = () => reject(request.error);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(items);
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error || request.error);
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error || new Error("IndexedDB transaction aborted"));
+      };
     });
   } catch {
     return [];
@@ -71,18 +100,25 @@ export async function clearQueueItems(ids: number[]): Promise<void> {
   if (!ids.length) return;
   try {
     const db = await openSyncQueueDb();
-    return new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
-      let completed = 0;
       for (const id of ids) {
         const req = store.delete(id);
-        req.onsuccess = () => {
-          completed++;
-          if (completed === ids.length) resolve();
-        };
         req.onerror = () => reject(req.error);
       }
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error || new Error("IndexedDB delete failed"));
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error || new Error("IndexedDB transaction aborted"));
+      };
     });
   } catch {}
 }

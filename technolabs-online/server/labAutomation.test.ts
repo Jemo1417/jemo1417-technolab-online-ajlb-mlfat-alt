@@ -443,5 +443,44 @@ test("matchReagentFromVisionOrScan preserves universal non-Abbott reagents (Spin
   assert.equal(humanRes.resolved.company, "HUMAN Diagnostics");
 });
 
+test("24h shift routing avoids cross-shift overlap and PO state machine blocks unauthorized receive/downgrade", () => {
+  const staff = [
+    { id: 1, name: "Morning Tech", emp_id: "1001", phone: "0501111111", section: "CORE LAB", role: "staff" },
+    { id: 2, name: "Evening Tech", emp_id: "1002", phone: "0502222222", section: "CORE LAB", role: "staff" },
+    { id: 3, name: "Night Tech", emp_id: "1003", phone: "0503333333", section: "CORE LAB", role: "staff" },
+  ];
+  const shifts = [
+    { name: "Morning Tech", emp_id: "1001", period: "07:00 - 15:00", bench: "Core Lab", days: "يومي" },
+    { name: "Evening Tech", emp_id: "1002", period: "15:00 - 23:00", bench: "Core Lab", days: "يومي" },
+    { name: "Night Tech", emp_id: "1003", period: "23:00 - 07:00", bench: "Core Lab", days: "يومي" },
+  ];
+  const morning = resolveShiftRecipientsForCategory({
+    category: "INVENTORY",
+    nowDate: new Date(2026, 10, 18, 9, 0),
+    staff,
+    shifts,
+  });
+  assert.deepEqual(morning.matchedOnDuty.map((m) => m.emp_id), ["1001"]);
+
+  const evening = resolveShiftRecipientsForCategory({
+    category: "INVENTORY",
+    nowDate: new Date(2026, 10, 18, 17, 0),
+    staff,
+    shifts,
+  });
+  assert.deepEqual(evening.matchedOnDuty.map((m) => m.emp_id), ["1002"]);
+
+  const draft = createDraftPurchaseOrder({
+    smartPlan: [{ name: "Glucose", company: "Abbott", labTotal: 0, whTotal: 0, daysUntilStockout: 1, recommendedOrderBoxes: 2, recommendedOrderCartridges: 2, alerts: ["CRITICAL_LOW"] }],
+    suppliers: [],
+    requestedBy: "Jamal",
+  });
+  assert.equal(advancePurchaseOrderState(draft, "MARK_RECEIVED", { name: "Staff", role: "staff" }).ok, false);
+  const approved = advancePurchaseOrderState(draft, "FINAL_APPROVE", { name: "Director", role: "director" });
+  assert.equal(approved.ok, true);
+  assert.equal(advancePurchaseOrderState(approved.po, "SUPERVISOR_APPROVE", { name: "Sup", role: "supervisor" }).ok, false);
+  assert.equal(advancePurchaseOrderState(approved.po, "MARK_RECEIVED", { name: "Sup", role: "supervisor" }).ok, true);
+});
+
 
 

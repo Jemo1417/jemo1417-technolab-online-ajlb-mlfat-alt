@@ -4,8 +4,10 @@
 import {
   buildCorsHeaders,
   jsonResponse,
+  readMasterStateEdge,
   resolveEffectiveAccessEdge,
   verifySessionEdge,
+  writeMasterStateEdge,
   type EdgeEnv,
 } from "../_governance";
 
@@ -28,24 +30,7 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
       return jsonResponse({ error: "Invalid items array" }, 400, request);
     }
 
-    let currentMaster: Record<string, unknown> = {};
-    if (env.TECHNOLAB_KV) {
-      const rawKv = await env.TECHNOLAB_KV.get("master_state");
-      if (rawKv) {
-        try {
-          currentMaster = JSON.parse(rawKv) as Record<string, unknown>;
-        } catch {}
-      }
-    } else if (env.DB) {
-      try {
-        const row = await env.DB.prepare(
-          "SELECT state_json FROM app_state WHERE state_key = 'master_state'"
-        ).first<{ state_json?: string }>();
-        if (row?.state_json) {
-          currentMaster = JSON.parse(row.state_json) as Record<string, unknown>;
-        }
-      } catch {}
-    }
+    const currentMaster = await readMasterStateEdge(env);
 
     if (!session.isAdmin) {
       const eff = resolveEffectiveAccessEdge(currentMaster.accessGovernance, {
@@ -75,13 +60,20 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
     for (const action of items) {
       if (action?.type === "ADJUST_QUANTITY") {
         const id = action.payload?.id;
-        const delta = Number(action.payload?.delta || 0);
+        const delta = Number(action.payload?.delta);
+        if (!Number.isFinite(delta)) continue;
         inventory = inventory.map((item) => {
           if (String(item.id) === String(id)) {
+            const packSize = Math.max(1, Number(item.pack_size || 1));
             const currentQty =
-              Number(item.lab_boxes || 0) * Number(item.pack_size || 1) + Number(item.lab_carts || 0);
+              Number(item.lab_boxes || 0) * packSize + Number(item.lab_carts || 0);
             const nextQty = Math.max(0, currentQty + delta);
-            return { ...item, lab_boxes: nextQty, lab_carts: 0, updated_at: new Date().toISOString() };
+            return {
+              ...item,
+              lab_boxes: Math.floor(nextQty / packSize),
+              lab_carts: nextQty % packSize,
+              updated_at: new Date().toISOString(),
+            };
           }
           return item;
         });
@@ -117,20 +109,7 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
     const serialized = JSON.stringify(nextMaster);
     const updatedAt = new Date().toISOString();
 
-    if (env.TECHNOLAB_KV) {
-      await env.TECHNOLAB_KV.put("master_state", serialized);
-    }
-    if (env.DB) {
-      try {
-        await env.DB.prepare(
-          "INSERT INTO app_state (state_key, state_json, updated_at) VALUES ('master_state', ?1, CURRENT_TIMESTAMP) ON CONFLICT(state_key) DO UPDATE SET state_json = ?1, updated_at = CURRENT_TIMESTAMP"
-        )
-          .bind(serialized)
-          .run();
-      } catch {
-        // Ignore if D1 table not migrated yet
-      }
-    }
+    await writeMasterStateEdge(env, nextMaster);
 
     return jsonResponse(
       {

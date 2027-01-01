@@ -33,8 +33,14 @@
   function readAuthHeaders(extra) {
     var headers = {};
     if (extra) {
-      var keys = Object.keys(extra);
-      for (var i = 0; i < keys.length; i++) headers[keys[i]] = extra[keys[i]];
+      if (typeof Headers !== "undefined" && extra instanceof Headers) {
+        extra.forEach(function (val, key) {
+          headers[key] = val;
+        });
+      } else {
+        var keys = Object.keys(extra);
+        for (var i = 0; i < keys.length; i++) headers[keys[i]] = extra[keys[i]];
+      }
     }
     try {
       var st =
@@ -235,7 +241,9 @@
                 payload.versionHash !== window.__tlLastCloudVersionHash &&
                 !window.__tlSyncPushInFlight;
             if (!shouldPull) {
-              lastSsePulledHash = payload.versionHash;
+              if (!window.__tlSyncPushInFlight) {
+                lastSsePulledHash = payload.versionHash;
+              }
               return;
             }
             lastSsePulledHash = payload.versionHash;

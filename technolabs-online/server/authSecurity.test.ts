@@ -223,3 +223,31 @@ test("issueDeviceSession, rotateDeviceSession, and revokeDeviceSessions enforce 
   const rightOwner = revokeDeviceSessions(afterRevokeAll, { sessionId: adminSid, empId: "32726" });
   assert.equal(rightOwner.find((s) => s.sessionId === adminSid)!.revoked, true);
 });
+
+test("hashPassword trims whitespace consistently, 5-part tokenVersion works, and AuthRateLimiter preserves multi-window entries", () => {
+  const hashed = hashPassword("  TrimmedPass#1  ");
+  assert.equal(verifyPasswordHash("TrimmedPass#1", hashed).valid, true);
+  assert.equal(verifyPasswordHash("  TrimmedPass#1  ", hashed).valid, true);
+
+  const secret = "unit-test-session-secret-0123456789";
+  const now = 1_700_000_000_000;
+  const vTok = createUserSessionToken("44001", "staff", secret, now, 60_000, 3);
+  assert.equal(vTok.split(".").length, 5);
+  assert.deepEqual(verifyUserSessionToken(vTok, secret, now + 1000), {
+    valid: true,
+    empId: "44001",
+    role: "staff",
+    isAdmin: false,
+    tokenVersion: 3,
+  });
+  assert.deepEqual(verifyUserSessionToken(vTok + "x", secret, now + 1000), { valid: false });
+
+  // Multi-window eviction must not prematurely wipe a long-window rate limit key
+  const limiter = new AuthRateLimiter();
+  assert.equal(limiter.checkRateLimit("long:key", 1, 600_000, now).allowed, true);
+  assert.equal(limiter.checkRateLimit("long:key", 1, 600_000, now + 100).allowed, false);
+  for (let i = 0; i < 5010; i += 1) {
+    limiter.checkRateLimit(`short:${i}`, 5, 1_000, now + 5_000);
+  }
+  assert.equal(limiter.checkRateLimit("long:key", 1, 600_000, now + 6_000).allowed, false);
+});

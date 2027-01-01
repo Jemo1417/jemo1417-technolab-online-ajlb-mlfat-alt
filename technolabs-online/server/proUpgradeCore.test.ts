@@ -223,3 +223,22 @@ test("computeExecutiveAnalytics parses string fridge temperatures with units and
   assert.equal(res.coldChain.points[0].temp, 4.2);
   assert.equal(res.coldChain.points[2].temp, -32.0);
 });
+
+test("computeExecutiveAnalytics regression: hyphenated 2-8C, malfunctioning frozen fridge, and lower-is-better KPI", () => {
+  const res = computeExecutiveAnalytics(
+    {
+      fridges: [
+        { name: "ثلاجة الكواشف", temp: "4.0 °C", range: "2-8°C" } as any,
+        { name: "ثلاجة الكيمياء", temp: "-20.0 °C", range: "2-8°C" } as any,
+      ],
+      qualityKpis: [
+        { name: "Sample Rejection Rate", actual: 1.2, target: 2.0 },
+        { name: "Average TAT min", actual: 55, target: 45 },
+      ],
+    },
+    FIXED_NOW
+  );
+  assert.equal(res.coldChain.points[0].inRange, true);
+  assert.equal(res.coldChain.points[1].inRange, false);
+  assert.equal(res.quality.compliancePct, 50);
+});

@@ -178,3 +178,10 @@ test("mergeConsumptionEvents deduplicates by id and increments live today events
   assert.equal(after.summary.total30Days, before.summary.total30Days + 1);
   assert.equal(after.series[29].total, before.series[29].total + 1);
 });
+
+test("normalizeReagentCategory classifies Arabic Blood Bank as Blood Bank instead of Hematology", async () => {
+  const { normalizeReagentCategory } = await import("./reagentConsumption");
+  assert.equal(normalizeReagentCategory("بنك الدم"), "Blood Bank");
+  assert.equal(normalizeReagentCategory("بنك الدم (Blood Bank)"), "Blood Bank");
+  assert.equal(normalizeReagentCategory("أمراض الدم CBC"), "Hematology");
+});

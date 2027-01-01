@@ -61,6 +61,7 @@ import {
   rotateDeviceSession,
   sanitizeMasterStateForClient,
   stripAdminOnlyPatchKeys,
+  timingSafeSha256Equal,
   toPublicDeviceSession,
   verifyPasswordHash,
   verifyUserSessionToken,
@@ -234,7 +235,8 @@ async function startServer() {
       if (res.headersSent || res.getHeader("Content-Encoding")) {
         return origJson(body);
       }
-      const raw = Buffer.from(JSON.stringify(body), "utf8");
+      const serialized = JSON.stringify(body);
+      const raw = Buffer.from(serialized === undefined ? "null" : serialized, "utf8");
       if (raw.length < 1024) {
         return origJson(body);
       }
@@ -404,7 +406,7 @@ async function startServer() {
     if (!Number.isFinite(exp) || exp < Date.now()) return { valid: false };
     const payload = `2fa.${empId}.${encEmail}.${visitId}.${expStr}`;
     const expected = crypto.createHmac("sha256", ADMIN_TOKEN_SECRET).update(payload).digest("hex");
-    if (sig !== expected) return { valid: false };
+    if (!timingSafeSha256Equal(sig, expected)) return { valid: false };
     let email = "";
     try {
       email = Buffer.from(encEmail, "base64url").toString("utf8");
@@ -525,12 +527,55 @@ async function startServer() {
     return false;
   };
 
+  const getCurrentTokenVersion = (master: Record<string, unknown>, empId: string): number => {
+    const map = master._tokenVersions && typeof master._tokenVersions === "object"
+      ? (master._tokenVersions as Record<string, unknown>)
+      : {};
+    const v = Number(map[empId] || 0);
+    return Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0;
+  };
+
+  const issueSessionTokenForUser = (empId: string, role: string, master: Record<string, unknown>): string => {
+    return createUserSessionToken(empId, role, ADMIN_TOKEN_SECRET, Date.now(), 12 * 60 * 60 * 1000, getCurrentTokenVersion(master, empId));
+  };
+
+  const isSessionStillValidInState = (verified: VerifiedUserSession): { ok: boolean; reason?: string; status?: number } => {
+    if (!verified.valid || !verified.empId) return { ok: false, reason: "يجب تسجيل الدخول أولاً للوصول إلى هذا المورد.", status: 401 };
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const currentTv = getCurrentTokenVersion(master, verified.empId);
+    if ((verified.tokenVersion ?? 0) < currentTv) {
+      return { ok: false, reason: "انتهت صلاحية الجلسة أو تم تسجيل الخروج منها. يرجى تسجيل الدخول مجدداً.", status: 401 };
+    }
+    if (!verified.isAdmin && verified.empId !== DEFAULT_ADMIN_EMP_ID) {
+      const staffList = Array.isArray(master.staff) ? (master.staff as StaffMemberRecord[]) : [];
+      if (staffList.length > 0 && !staffList.some((s) => String(s?.emp_id || "").trim() === verified.empId)) {
+        return { ok: false, reason: "لم يعد هذا الحساب نشطاً في النظام.", status: 401 };
+      }
+      const eff = resolveEffectiveUserAccess(master.accessGovernance, {
+        emp_id: verified.empId,
+        role: verified.role,
+      });
+      if (eff.suspended) {
+        return { ok: false, reason: "حسابك موقوف مؤقتاً بواسطة الأدمن.", status: 403 };
+      }
+    }
+    return { ok: true };
+  };
+
   const requireSession: express.RequestHandler = (req, res, next) => {
     const session = extractSession(req);
     if (!session.valid || !session.empId) {
       return res.status(401).json({
         success: false,
         error: "يجب تسجيل الدخول أولاً للوصول إلى هذا المورد.",
+      });
+    }
+    const stateCheck = isSessionStillValidInState(session);
+    if (!stateCheck.ok) {
+      return res.status(stateCheck.status || 401).json({
+        success: false,
+        error: stateCheck.reason || "انتهت صلاحية الجلسة.",
       });
     }
     (req as AuthedRequest).authSession = {
@@ -663,7 +708,7 @@ async function startServer() {
           { trustedAdmin: true }
         );
       }
-      const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+      const sessionToken = issueSessionTokenForUser(DEFAULT_ADMIN_EMP_ID, "admin", masterState);
       const adminToken = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
       setSessionCookies(res, req, {
         sessionToken,
@@ -839,7 +884,7 @@ async function startServer() {
       },
       { trustedAdmin: true }
     );
-    const sessionToken = createUserSessionToken(empId, resolvedRole, ADMIN_TOKEN_SECRET);
+    const sessionToken = issueSessionTokenForUser(empId, resolvedRole, masterState);
     setSessionCookies(res, req, { sessionToken, refreshToken: issued?.refreshToken });
     return res.json({
       success: true,
@@ -1018,7 +1063,7 @@ async function startServer() {
     );
     authRateLimiter.clearKey(rateKey);
 
-    const sessionToken = createUserSessionToken(resolvedEmpId, role, ADMIN_TOKEN_SECRET);
+    const sessionToken = issueSessionTokenForUser(resolvedEmpId, role, masterState);
     const adminToken = isAdmin ? createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET) : undefined;
     setSessionCookies(res, req, { sessionToken, adminToken, refreshToken: issued.refreshToken });
 
@@ -1085,7 +1130,7 @@ async function startServer() {
 
     saveMasterState({ ...masterState, _deviceSessions: rotated.nextSessions }, { trustedAdmin: true });
 
-    const sessionToken = createUserSessionToken(empId, role, ADMIN_TOKEN_SECRET);
+    const sessionToken = issueSessionTokenForUser(empId, role, masterState);
     const adminToken = isAdmin ? createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET) : undefined;
     setSessionCookies(res, req, { sessionToken, adminToken, refreshToken: rotated.newRefreshToken });
 
@@ -1180,7 +1225,7 @@ async function startServer() {
     const userName = isAdmin
       ? controls.adminDisplayName
       : String(matched?.name || sess.empId);
-    const token = createUserSessionToken(sess.empId, role, ADMIN_TOKEN_SECRET);
+    const token = issueSessionTokenForUser(sess.empId, role, master);
     const adminToken = isAdmin
       ? createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET)
       : undefined;
@@ -1249,11 +1294,15 @@ async function startServer() {
     }
 
     existingPwds[sess.empId] = hashPassword(newPassword);
+    const nextTokenVersions = bumpTokenVersion(db.master_state._tokenVersions, sess.empId);
+    const nextDeviceSessions = revokeDeviceSessions(db.master_state._deviceSessions, { empId: sess.empId });
     const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
     const saved = saveMasterState(
       {
         ...db.master_state,
         staffPasswords: existingPwds,
+        _tokenVersions: nextTokenVersions,
+        _deviceSessions: nextDeviceSessions,
         auditLogs: [
           {
             user: sess.empId,
@@ -1289,10 +1338,11 @@ async function startServer() {
       const scopedHash = hash ? `${hash}-${cacheScope}` : "";
       if (scopedHash) {
         const etag = `"${scopedHash}"`;
+        const unscopedEtag = `"${hash}"`;
         res.setHeader("ETag", etag);
         res.setHeader("X-State-Hash", hash);
-        const ifNoneMatch = req.headers["if-none-match"];
-        if (ifNoneMatch && ifNoneMatch.replace(/^W\//, "") === etag) {
+        const ifNoneMatch = (req.headers["if-none-match"] || "").replace(/^W\//, "").trim();
+        if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === unscopedEtag)) {
           return res.status(304).end();
         }
       }
@@ -1506,6 +1556,15 @@ async function startServer() {
   });
 
   app.post("/api/admin/password-recovery/request", async (req, res) => {
+    const reqIp = getClientIp(req);
+    const recRate = authRateLimiter.checkRateLimit(`admin_rec_req:${reqIp}`, 8, 15 * 60 * 1000);
+    if (!recRate.allowed) {
+      return res.status(429).json({
+        success: false,
+        retryAfterSec: recRate.retryAfterSec,
+        error: "تم تجاوز الحد المسموح لمحاولات استرداد كلمة المرور. يرجى الانتظار قليلاً.",
+      });
+    }
     const empId = String(req.body?.emp_id || "").trim();
     const adminPhone = String(req.body?.adminPhone || "").trim();
 
@@ -1555,7 +1614,7 @@ async function startServer() {
       );
 
       if (!delivery || delivery.status !== "SENT") {
-        adminRecoveryStore.clearAll();
+        adminRecoveryStore.clearActiveOtp();
         return res.status(502).json({
           success: false,
           error:
@@ -1571,7 +1630,7 @@ async function startServer() {
         message: `تم إرسال رمز تحقق مكون من 6 أرقام إلى جوال الأدمن المسجل (${maskSaudiPhone(controls.adminPhone)}).`,
       });
     } catch {
-      adminRecoveryStore.clearAll();
+      adminRecoveryStore.clearActiveOtp();
       return res.status(502).json({
         success: false,
         error: "حدث خطأ أثناء إرسال رمز التحقق عبر واتساب. يرجى استخدام التحقق بحساب Google المالك.",
@@ -1668,10 +1727,14 @@ async function startServer() {
     const existingLogs = Array.isArray(baseState.auditLogs)
       ? (baseState.auditLogs as Array<Record<string, unknown>>)
       : [];
+    const nextTokenVersions = bumpTokenVersion(baseState._tokenVersions, DEFAULT_ADMIN_EMP_ID);
+    const nextDeviceSessions = revokeDeviceSessions(baseState._deviceSessions, { empId: DEFAULT_ADMIN_EMP_ID });
     const saved = saveMasterState(
       {
         ...baseState,
         staffPasswords: existingPwds,
+        _tokenVersions: nextTokenVersions,
+        _deviceSessions: nextDeviceSessions,
         auditLogs: [
           {
             user: `Jamal Asiri (${DEFAULT_ADMIN_EMP_ID}) [RECOVERY]`,
@@ -1691,7 +1754,7 @@ async function startServer() {
     });
 
     const token = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
-    const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+    const sessionToken = issueSessionTokenForUser(DEFAULT_ADMIN_EMP_ID, "admin", saved.master_state || {});
     setSessionCookies(res, req, { sessionToken, adminToken: token });
     const controls = normalizeAdminControls(saved.master_state?.adminControls);
     return res.json({
@@ -1831,10 +1894,14 @@ async function startServer() {
       ...existingLogs.slice(0, 299),
     ];
 
+    const nextTokenVersions = bumpTokenVersion(db.master_state._tokenVersions, targetEmpId);
+    const nextDeviceSessions = revokeDeviceSessions(db.master_state._deviceSessions, { empId: targetEmpId });
     const saved = saveMasterState(
       {
         ...db.master_state,
         staffPasswords: existingPwds,
+        _tokenVersions: nextTokenVersions,
+        _deviceSessions: nextDeviceSessions,
         auditLogs: nextLogs,
       },
       { trustedAdmin: true }
@@ -2286,7 +2353,7 @@ async function startServer() {
         userAgent: String(req.headers["user-agent"] || ""),
       });
       nextState = { ...nextState, _deviceSessions: issued.nextSessions };
-      const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+      const sessionToken = issueSessionTokenForUser(DEFAULT_ADMIN_EMP_ID, "admin", master);
       const adminToken = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
       setSessionCookies(res, req, { sessionToken, adminToken, refreshToken: issued.refreshToken });
       adminSessionExtras = {
@@ -2484,36 +2551,44 @@ async function startServer() {
   };
 
   app.post("/api/auth/2fa/send-email-otp", async (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const actor = resolve2faActorExpress(req, body);
-    if (!actor) return res.status(401).json({ success: false, error: "يجب التحقق من كلمة المرور أولاً." });
-    const db = readStoredDatabase();
-    const master = (db.master_state || {}) as Record<string, unknown>;
-    const targetEmail = resolveStaffEmailExpress(master, actor.empId, actor.email);
-    if (!targetEmail) return res.status(400).json({ success: false, error: "لا يوجد بريد إلكتروني مرتبط بالحساب." });
-    const otpCode = generateNumericOtp(6);
-    const salt = randomHexId("s_", 8);
-    const hashHex = await hashOtpWithSalt(otpCode, salt);
-    const nowMs = Date.now();
-    const rec: PendingOtpRecord = {
-      id: randomHexId("otp_"),
-      purpose: "first_login",
-      empId: actor.empId,
-      email: targetEmail,
-      salt,
-      hashHex,
-      createdAtMs: nowMs,
-      expiresAtMs: nowMs + SECURITY_OTP_TTL_MS,
-      attempts: 0,
-      maxAttempts: SECURITY_OTP_MAX_ATTEMPTS,
-    };
-    const prevOtps = Array.isArray(master._pendingOtps)
-      ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === actor.empId && o.purpose === "first_login"))
-      : [];
-    saveMasterState({ ...master, _pendingOtps: [rec, ...prevOtps].slice(0, 200) }, { trustedAdmin: true });
-    const mail = buildEmailOtpHtml({ recipientName: actor.empId, empId: actor.empId, otpCode, purpose: "first_login", expiresMinutes: 10 });
-    const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: targetEmail, subject: mail.subject, html: mail.html });
-    return res.json({ success: true, sent: sr.sent, resendConfigured: sr.configured, maskedEmail: maskEmail(targetEmail), expiresInSec: 600 });
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const actor = resolve2faActorExpress(req, body);
+      if (!actor) return res.status(401).json({ success: false, error: "يجب التحقق من كلمة المرور أولاً." });
+      const otpSendRate = authRateLimiter.checkRateLimit(`2fa_email_send:${getClientIp(req)}:${actor.empId}`, 5, 10 * 60 * 1000);
+      if (!otpSendRate.allowed) {
+        return res.status(429).json({ success: false, retryAfterSec: otpSendRate.retryAfterSec, error: "يرجى الانتظار قبل إعادة إرسال رمز التحقق." });
+      }
+      const db = readStoredDatabase();
+      const master = (db.master_state || {}) as Record<string, unknown>;
+      const targetEmail = resolveStaffEmailExpress(master, actor.empId, actor.email);
+      if (!targetEmail) return res.status(400).json({ success: false, error: "لا يوجد بريد إلكتروني مرتبط بالحساب." });
+      const otpCode = generateNumericOtp(6);
+      const salt = randomHexId("s_", 8);
+      const hashHex = await hashOtpWithSalt(otpCode, salt);
+      const nowMs = Date.now();
+      const rec: PendingOtpRecord = {
+        id: randomHexId("otp_"),
+        purpose: "first_login",
+        empId: actor.empId,
+        email: targetEmail,
+        salt,
+        hashHex,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + SECURITY_OTP_TTL_MS,
+        attempts: 0,
+        maxAttempts: SECURITY_OTP_MAX_ATTEMPTS,
+      };
+      const prevOtps = Array.isArray(master._pendingOtps)
+        ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === actor.empId && o.purpose === "first_login"))
+        : [];
+      saveMasterState({ ...master, _pendingOtps: [rec, ...prevOtps].slice(0, 200) }, { trustedAdmin: true });
+      const mail = buildEmailOtpHtml({ recipientName: actor.empId, empId: actor.empId, otpCode, purpose: "first_login", expiresMinutes: 10 });
+      const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: targetEmail, subject: mail.subject, html: mail.html });
+      return res.json({ success: true, sent: sr.sent, resendConfigured: sr.configured, maskedEmail: maskEmail(targetEmail), expiresInSec: 600 });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : "خطأ أثناء إرسال رمز التحقق." });
+    }
   });
 
   app.post("/api/auth/2fa/totp/setup", (req, res) => {
@@ -2537,9 +2612,15 @@ async function startServer() {
   });
 
   app.post("/api/auth/2fa/verify-activation", async (req, res) => {
+    try {
     const body = (req.body || {}) as Record<string, unknown>;
     const actor = resolve2faActorExpress(req, body);
     if (!actor) return res.status(401).json({ success: false, error: "انتهت مهلة التفعيل." });
+    const verifyLockKey = `2fa_verify:${getClientIp(req)}:${actor.empId}`;
+    const lock = authRateLimiter.isLocked(verifyLockKey);
+    if (lock.locked) {
+      return res.status(429).json({ success: false, retryAfterSec: lock.retryAfterSec, error: "تم إيقاف التحقق مؤقتاً بسبب محاولات متكررة خاطئة." });
+    }
     const methodType = body.method === "totp" ? "totp" : "email_otp";
     const code = String(body.code || "").trim();
     const db = readStoredDatabase();
@@ -2553,7 +2634,21 @@ async function startServer() {
     if (methodType === "email_otp") {
       const list = Array.isArray(master._pendingOtps) ? [...(master._pendingOtps as PendingOtpRecord[])] : [];
       const idx = list.findIndex((o) => o && o.empId === actor.empId && o.purpose === "first_login");
-      if (idx < 0 || list[idx].expiresAtMs < Date.now() || !(await verifyOtpWithSalt(code, list[idx].salt, list[idx].hashHex))) {
+      if (idx < 0 || list[idx].expiresAtMs < Date.now()) {
+        return res.status(401).json({ success: false, error: "رمز التحقق غير صحيح أو منتهي الصلاحية." });
+      }
+      if ((list[idx].attempts || 0) >= (list[idx].maxAttempts || SECURITY_OTP_MAX_ATTEMPTS)) {
+        list.splice(idx, 1);
+        saveMasterState({ ...master, _pendingOtps: list }, { trustedAdmin: true });
+        return res.status(429).json({ success: false, error: "تم استنفاد عدد المحاولات. يرجى طلب رمز جديد." });
+      }
+      if (!(await verifyOtpWithSalt(code, list[idx].salt, list[idx].hashHex))) {
+        list[idx] = { ...list[idx], attempts: (list[idx].attempts || 0) + 1 };
+        if (list[idx].attempts >= (list[idx].maxAttempts || SECURITY_OTP_MAX_ATTEMPTS)) {
+          list.splice(idx, 1);
+        }
+        saveMasterState({ ...master, _pendingOtps: list }, { trustedAdmin: true });
+        authRateLimiter.checkAndRecordFailure(verifyLockKey, 5, 15 * 60 * 1000);
         return res.status(401).json({ success: false, error: "رمز التحقق غير صحيح أو منتهي الصلاحية." });
       }
       list.splice(idx, 1);
@@ -2562,6 +2657,7 @@ async function startServer() {
     } else {
       const secret = prof.pendingTotpSecret || prof.totpSecret || "";
       if (!secret || !(await verifyTotpCode(secret, code, Date.now(), 1))) {
+        authRateLimiter.checkAndRecordFailure(verifyLockKey, 5, 15 * 60 * 1000);
         return res.status(401).json({ success: false, error: "رمز تطبيق المصادقة غير صحيح." });
       }
       backupCodes = generateBackupCodes(8);
@@ -2573,6 +2669,7 @@ async function startServer() {
       prof.totpEnrolledAt = nowIso;
       prof.backupCodeHashes = hashes;
     }
+    authRateLimiter.clearKey(verifyLockKey);
     prof.activated = true;
     prof.activatedAt = prof.activatedAt || nowIso;
     profiles[actor.empId] = prof;
@@ -2590,7 +2687,7 @@ async function startServer() {
         userAgent: String(req.headers["user-agent"] || ""),
       });
       saveMasterState({ ...master, _staff2fa: profiles, _pendingOtps: nextOtps, _deviceSessions: issued.nextSessions }, { trustedAdmin: true });
-      const sessionToken = createUserSessionToken(actor.empId, role, ADMIN_TOKEN_SECRET);
+      const sessionToken = issueSessionTokenForUser(actor.empId, role, master);
       setSessionCookies(res, req, { sessionToken, refreshToken: issued.refreshToken });
       return res.json({
         success: true,
@@ -2607,90 +2704,131 @@ async function startServer() {
     }
     saveMasterState({ ...master, _staff2fa: profiles, _pendingOtps: nextOtps }, { trustedAdmin: true });
     return res.json({ success: true, activated: true, emailOtpEnabled: prof.emailOtpEnabled, totpEnabled: prof.totpEnabled, ...(backupCodes ? { backupCodes } : {}) });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : "خطأ أثناء التحقق." });
+    }
   });
 
   app.post("/api/auth/recovery/request", async (req, res) => {
-    const identifier = String(req.body?.identifier || "").trim();
-    const db = readStoredDatabase();
-    const master = (db.master_state || {}) as Record<string, unknown>;
-    const found = findStaffByIdentifierExpress(master, identifier);
-    if (!found) return res.status(404).json({ success: false, error: "لم يتم العثور على الحساب." });
-    if (found.empId === DEFAULT_ADMIN_EMP_ID) return res.status(400).json({ success: false, error: "استعادة حساب الأدمن تتم من لوحة الأدمن." });
-    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? master._staff2fa : {}) as Record<string, Staff2FaProfile>;
-    const hasTotp = Boolean(profiles[found.empId]?.totpEnabled && profiles[found.empId]?.totpSecret);
-    let sent = false;
-    if (found.email) {
-      const otpCode = generateNumericOtp(6);
-      const salt = randomHexId("rs_", 8);
-      const hashHex = await hashOtpWithSalt(otpCode, salt);
-      const nowMs = Date.now();
-      const rec: PendingOtpRecord = {
-        id: randomHexId("otpr_"),
-        purpose: "password_reset",
-        empId: found.empId,
-        email: found.email,
-        salt,
-        hashHex,
-        createdAtMs: nowMs,
-        expiresAtMs: nowMs + SECURITY_OTP_TTL_MS,
-        attempts: 0,
-        maxAttempts: SECURITY_OTP_MAX_ATTEMPTS,
-      };
-      const prev = Array.isArray(master._pendingOtps) ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === found.empId && o.purpose === "password_reset")) : [];
-      saveMasterState({ ...master, _pendingOtps: [rec, ...prev].slice(0, 200) }, { trustedAdmin: true });
-      const mail = buildEmailOtpHtml({ recipientName: String(found.member?.name || found.empId), empId: found.empId, otpCode, purpose: "password_reset", expiresMinutes: 10 });
-      const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: found.email, subject: mail.subject, html: mail.html });
-      sent = sr.sent;
+    try {
+      const identifier = String(req.body?.identifier || "").trim();
+      const recReqRate = authRateLimiter.checkRateLimit(`staff_rec_req:${getClientIp(req)}`, 5, 10 * 60 * 1000);
+      if (!recReqRate.allowed) {
+        return res.status(429).json({ success: false, retryAfterSec: recReqRate.retryAfterSec, error: "يرجى الانتظار قبل إعادة طلب رمز الاستعادة." });
+      }
+      const db = readStoredDatabase();
+      const master = (db.master_state || {}) as Record<string, unknown>;
+      const found = findStaffByIdentifierExpress(master, identifier);
+      if (!found) return res.status(404).json({ success: false, error: "لم يتم العثور على الحساب." });
+      if (found.empId === DEFAULT_ADMIN_EMP_ID) return res.status(400).json({ success: false, error: "استعادة حساب الأدمن تتم من لوحة الأدمن." });
+      const perEmpRate = authRateLimiter.checkRateLimit(`staff_rec_emp:${found.empId}`, 3, 10 * 60 * 1000);
+      if (!perEmpRate.allowed) {
+        return res.status(429).json({ success: false, retryAfterSec: perEmpRate.retryAfterSec, error: "تم إرسال رمز استعادة لهذا الحساب مؤخراً. يرجى الانتظار قبل إعادة المحاولة." });
+      }
+      const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? master._staff2fa : {}) as Record<string, Staff2FaProfile>;
+      const hasTotp = Boolean(profiles[found.empId]?.totpEnabled && profiles[found.empId]?.totpSecret);
+      let sent = false;
+      if (found.email) {
+        const otpCode = generateNumericOtp(6);
+        const salt = randomHexId("rs_", 8);
+        const hashHex = await hashOtpWithSalt(otpCode, salt);
+        const nowMs = Date.now();
+        const rec: PendingOtpRecord = {
+          id: randomHexId("otpr_"),
+          purpose: "password_reset",
+          empId: found.empId,
+          email: found.email,
+          salt,
+          hashHex,
+          createdAtMs: nowMs,
+          expiresAtMs: nowMs + SECURITY_OTP_TTL_MS,
+          attempts: 0,
+          maxAttempts: SECURITY_OTP_MAX_ATTEMPTS,
+        };
+        const prev = Array.isArray(master._pendingOtps) ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === found.empId && o.purpose === "password_reset")) : [];
+        saveMasterState({ ...master, _pendingOtps: [rec, ...prev].slice(0, 200) }, { trustedAdmin: true });
+        const mail = buildEmailOtpHtml({ recipientName: String(found.member?.name || found.empId), empId: found.empId, otpCode, purpose: "password_reset", expiresMinutes: 10 });
+        const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: found.email, subject: mail.subject, html: mail.html });
+        sent = sr.sent;
+      }
+      return res.json({ success: true, sent, resendConfigured, maskedEmail: maskEmail(found.email), hasEmail: Boolean(found.email), hasTotp, emp_id_hint_sent: sent });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : "خطأ أثناء طلب استعادة الحساب." });
     }
-    return res.json({ success: true, sent, resendConfigured, maskedEmail: maskEmail(found.email), hasEmail: Boolean(found.email), hasTotp, emp_id_hint_sent: sent });
   });
 
   app.post("/api/auth/recovery/confirm", async (req, res) => {
-    const identifier = String(req.body?.identifier || "").trim();
-    const methodType = req.body?.method === "totp" ? "totp" : "email_otp";
-    const code = String(req.body?.code || "").trim();
-    const newPassword = String(req.body?.newPassword || "").trim();
-    const confirmPassword = String(req.body?.confirmPassword || "").trim();
-    if (newPassword.length < 8 || newPassword !== confirmPassword) {
-      return res.status(400).json({ success: false, error: "تحقق من كلمة المرور الجديدة (8 خانات وتطابق التأكيد)." });
-    }
-    const db = readStoredDatabase();
-    const master = (db.master_state || {}) as Record<string, unknown>;
-    const found = findStaffByIdentifierExpress(master, identifier);
-    if (!found || found.empId === DEFAULT_ADMIN_EMP_ID) return res.status(404).json({ success: false, error: "الحساب غير موجود." });
-    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? { ...master._staff2fa } : {}) as Record<string, Staff2FaProfile>;
-    const prof: Staff2FaProfile = profiles[found.empId] || { empId: found.empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
-    let nextOtps = master._pendingOtps;
-    if (methodType === "email_otp") {
-      const list = Array.isArray(master._pendingOtps) ? [...(master._pendingOtps as PendingOtpRecord[])] : [];
-      const idx = list.findIndex((o) => o && o.empId === found.empId && o.purpose === "password_reset");
-      if (idx < 0 || list[idx].expiresAtMs < Date.now() || !(await verifyOtpWithSalt(code, list[idx].salt, list[idx].hashHex))) {
-        return res.status(401).json({ success: false, error: "رمز التحقق غير صحيح أو منتهي." });
+    try {
+      const identifier = String(req.body?.identifier || "").trim();
+      const methodType = req.body?.method === "totp" ? "totp" : "email_otp";
+      const code = String(req.body?.code || "").trim();
+      const newPassword = String(req.body?.newPassword || "").trim();
+      const confirmPassword = String(req.body?.confirmPassword || "").trim();
+      if (newPassword.length < 8 || newPassword !== confirmPassword) {
+        return res.status(400).json({ success: false, error: "تحقق من كلمة المرور الجديدة (8 خانات وتطابق التأكيد)." });
       }
-      list.splice(idx, 1);
-      nextOtps = list;
-      prof.emailOtpEnabled = true;
-    } else {
-      if (!prof.totpEnabled || !prof.totpSecret || !(await verifyTotpCode(prof.totpSecret, code, Date.now(), 1))) {
-        return res.status(401).json({ success: false, error: "رمز تطبيق المصادقة غير صحيح." });
+      const db = readStoredDatabase();
+      const master = (db.master_state || {}) as Record<string, unknown>;
+      const found = findStaffByIdentifierExpress(master, identifier);
+      if (!found || found.empId === DEFAULT_ADMIN_EMP_ID) return res.status(404).json({ success: false, error: "الحساب غير موجود." });
+      const recConfirmLockKey = `staff_rec_confirm:${getClientIp(req)}:${found.empId}`;
+      const lock = authRateLimiter.isLocked(recConfirmLockKey);
+      if (lock.locked) {
+        return res.status(429).json({ success: false, retryAfterSec: lock.retryAfterSec, error: "تم إيقاف محاولات الاستعادة مؤقتاً بسبب محاولات خاطئة متكررة." });
       }
+      const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? { ...master._staff2fa } : {}) as Record<string, Staff2FaProfile>;
+      const prof: Staff2FaProfile = profiles[found.empId] || { empId: found.empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
+      let nextOtps = master._pendingOtps;
+      if (methodType === "email_otp") {
+        const list = Array.isArray(master._pendingOtps) ? [...(master._pendingOtps as PendingOtpRecord[])] : [];
+        const idx = list.findIndex((o) => o && o.empId === found.empId && o.purpose === "password_reset");
+        if (idx < 0 || list[idx].expiresAtMs < Date.now()) {
+          return res.status(401).json({ success: false, error: "رمز التحقق غير صحيح أو منتهي." });
+        }
+        if ((list[idx].attempts || 0) >= (list[idx].maxAttempts || SECURITY_OTP_MAX_ATTEMPTS)) {
+          list.splice(idx, 1);
+          saveMasterState({ ...master, _pendingOtps: list }, { trustedAdmin: true });
+          return res.status(429).json({ success: false, error: "تم استنفاد عدد المحاولات. يرجى طلب رمز جديد." });
+        }
+        if (!(await verifyOtpWithSalt(code, list[idx].salt, list[idx].hashHex))) {
+          list[idx] = { ...list[idx], attempts: (list[idx].attempts || 0) + 1 };
+          if (list[idx].attempts >= (list[idx].maxAttempts || SECURITY_OTP_MAX_ATTEMPTS)) {
+            list.splice(idx, 1);
+          }
+          saveMasterState({ ...master, _pendingOtps: list }, { trustedAdmin: true });
+          authRateLimiter.checkAndRecordFailure(recConfirmLockKey, 5, 15 * 60 * 1000);
+          return res.status(401).json({ success: false, error: "رمز التحقق غير صحيح أو منتهي." });
+        }
+        list.splice(idx, 1);
+        nextOtps = list;
+        prof.emailOtpEnabled = true;
+      } else {
+        if (!prof.totpEnabled || !prof.totpSecret || !(await verifyTotpCode(prof.totpSecret, code, Date.now(), 1))) {
+          authRateLimiter.checkAndRecordFailure(recConfirmLockKey, 5, 15 * 60 * 1000);
+          return res.status(401).json({ success: false, error: "رمز تطبيق المصادقة غير صحيح." });
+        }
+      }
+      authRateLimiter.clearKey(recConfirmLockKey);
+      const savedPwds = (master.staffPasswords && typeof master.staffPasswords === "object" ? { ...master.staffPasswords } : {}) as Record<string, string>;
+      savedPwds[found.empId] = hashPassword(newPassword);
+      prof.activated = true;
+      prof.activatedAt = prof.activatedAt || new Date().toISOString();
+      profiles[found.empId] = prof;
+      saveMasterState(
+        {
+          ...master,
+          staffPasswords: savedPwds,
+          _staff2fa: profiles,
+          _pendingOtps: nextOtps,
+          _tokenVersions: bumpTokenVersion(master._tokenVersions, found.empId),
+          _deviceSessions: revokeDeviceSessions(master._deviceSessions, { empId: found.empId }),
+        },
+        { trustedAdmin: true }
+      );
+      return res.json({ success: true, emp_id: found.empId, message: `تم تحديث كلمة المرور بنجاح. رقمك الوظيفي هو (${found.empId}).` });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : "خطأ أثناء تأكيد استعادة الحساب." });
     }
-    const savedPwds = (master.staffPasswords && typeof master.staffPasswords === "object" ? { ...master.staffPasswords } : {}) as Record<string, string>;
-    savedPwds[found.empId] = hashPassword(newPassword);
-    prof.activated = true;
-    prof.activatedAt = prof.activatedAt || new Date().toISOString();
-    profiles[found.empId] = prof;
-    saveMasterState(
-      {
-        ...master,
-        staffPasswords: savedPwds,
-        _staff2fa: profiles,
-        _pendingOtps: nextOtps,
-        _deviceSessions: revokeDeviceSessions(master._deviceSessions, { empId: found.empId }),
-      },
-      { trustedAdmin: true }
-    );
-    return res.json({ success: true, emp_id: found.empId, message: `تم تحديث كلمة المرور بنجاح. رقمك الوظيفي هو (${found.empId}).` });
   });
 
   // Admin Live Sessions Inspector & Remote Force Logout
@@ -2713,9 +2851,18 @@ async function startServer() {
       const nextDeviceSessions = revokeDeviceSessions(db.master_state._deviceSessions, {
         ...(revokeAll ? { allNonAdmin: true } : { empId: targetEmpId }),
       });
-      const nextTokenVersions = revokeAll
-        ? db.master_state._tokenVersions
-        : bumpTokenVersion(db.master_state._tokenVersions, targetEmpId);
+      let nextTokenVersions = db.master_state._tokenVersions;
+      if (revokeAll) {
+        const staffList = Array.isArray(db.master_state.staff) ? (db.master_state.staff as StaffMemberRecord[]) : [];
+        for (const s of staffList) {
+          const eid = String(s?.emp_id || "").trim();
+          if (eid && eid !== DEFAULT_ADMIN_EMP_ID) {
+            nextTokenVersions = bumpTokenVersion(nextTokenVersions, eid);
+          }
+        }
+      } else {
+        nextTokenVersions = bumpTokenVersion(nextTokenVersions, targetEmpId);
+      }
       saveMasterState(
         {
           ...db.master_state,
@@ -2995,6 +3142,22 @@ async function startServer() {
         deletedIso: new Date().toISOString(),
       });
       nextStaff = currentStaff.filter((s) => String(s.emp_id).trim() !== empId);
+      extraFlags._explicitPasswordResetEmpId = empId;
+      delete nextPasswords[empId];
+      extraFlags._deviceSessions = revokeDeviceSessions(db.master_state._deviceSessions, { empId });
+      extraFlags._tokenVersions = bumpTokenVersion(db.master_state._tokenVersions, empId);
+      if (Array.isArray(db.master_state._trustedGoogleDevices)) {
+        extraFlags._trustedGoogleDevices = (db.master_state._trustedGoogleDevices as TrustedGoogleDeviceRecord[]).map((d) =>
+          d && d.empId === empId ? { ...d, revoked: true } : d
+        );
+      }
+      if (db.master_state._oauthLinks && typeof db.master_state._oauthLinks === "object") {
+        const nextLinks: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(db.master_state._oauthLinks as Record<string, OAuthLinkRecord>)) {
+          if (v && v.empId !== empId) nextLinks[k] = v;
+        }
+        extraFlags._oauthLinks = nextLinks;
+      }
       auditMsg = `أرشفة وحذف الموظف ${target.name} (${empId}) من مركز الأدمن`;
     } else if (body.action === "reset_password") {
       const empId = String(body.emp_id || "").trim();
@@ -3261,11 +3424,19 @@ async function startServer() {
     for (const action of items) {
       if (action.type === "ADJUST_QUANTITY") {
         const { id, delta } = action.payload || {};
+        const numericDelta = Number(delta);
+        if (!Number.isFinite(numericDelta)) continue;
         inventory = inventory.map((item: any) => {
-          if (item.id === id) {
-            const currentQty = (Number(item.lab_boxes || 0) * Number(item.pack_size || 1)) + Number(item.lab_carts || 0);
-            const nextQty = Math.max(0, currentQty + delta);
-            return { ...item, lab_boxes: nextQty, lab_carts: 0, updated_at: new Date().toISOString() };
+          if (String(item.id) === String(id)) {
+            const packSize = Math.max(1, Number(item.pack_size || 1));
+            const currentQty = (Number(item.lab_boxes || 0) * packSize) + Number(item.lab_carts || 0);
+            const nextQty = Math.max(0, currentQty + numericDelta);
+            return {
+              ...item,
+              lab_boxes: Math.floor(nextQty / packSize),
+              lab_carts: nextQty % packSize,
+              updated_at: new Date().toISOString(),
+            };
           }
           return item;
         });
@@ -3287,7 +3458,7 @@ async function startServer() {
             wh_carts: 0,
             updated_at: new Date().toISOString(),
           };
-          const existingIdx = inventory.findIndex((item: any) => item.id === newItem.id);
+          const existingIdx = inventory.findIndex((item: any) => String(item.id) === String(newItem.id));
           if (existingIdx >= 0) {
             inventory[existingIdx] = { ...inventory[existingIdx], ...entry };
           } else {
@@ -3600,6 +3771,7 @@ async function startServer() {
       handleLogout,
       handleListDevices,
       handleRevokeDevice,
+      broadcastSyncUpdate,
     })
   );
 

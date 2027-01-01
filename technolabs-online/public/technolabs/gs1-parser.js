@@ -568,7 +568,7 @@
         idx += 4;
         continue;
       }
-      if (ai2 === "10" && (hasKnownAi || stream.length >= 6)) {
+      if (ai2 === "10" && (hasKnownAi || stream.indexOf(FNC1) !== -1)) {
         var valStart = idx + 2;
         var endIdx = findNextUnparenthesizedAiBoundary(stream, valStart, "10");
         var cleanedLot = cleanLotNumber(stream.slice(valStart, endIdx).replace(new RegExp(FNC1, "g"), "").trim());

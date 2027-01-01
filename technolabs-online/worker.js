@@ -17,6 +17,15 @@ const PROTECTED_KEYS = new Set([
   "staffPasswords",
   "_explicitPasswordResetEmpId",
   "_explicitClearArchive",
+  "_staff2fa",
+  "_pendingOtps",
+  "_deviceSessions",
+  "_trustedGoogleDevices",
+  "_oauthLinks",
+  "_tokenVersions",
+  "_syncChanges",
+  "_stateVersion",
+  "_visitLogs",
   "accessGovernance",
   "adminControls",
   "deletedArchive",
@@ -82,7 +91,28 @@ function sanitizeState(state, isAdmin) {
   delete copy.staffPasswords;
   delete copy._explicitPasswordResetEmpId;
   delete copy._explicitClearArchive;
-  if (!isAdmin) delete copy.deletedArchive;
+  delete copy._staff2fa;
+  delete copy._pendingOtps;
+  delete copy._deviceSessions;
+  delete copy._trustedGoogleDevices;
+  delete copy._oauthLinks;
+  delete copy._tokenVersions;
+  delete copy._syncChanges;
+  delete copy._visitLogs;
+  if (!isAdmin) {
+    delete copy.deletedArchive;
+  } else if (Array.isArray(copy.deletedArchive)) {
+    copy.deletedArchive = copy.deletedArchive.map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const cleanEntry = { ...entry };
+      if (cleanEntry.data && typeof cleanEntry.data === "object") {
+        const cleanData = { ...cleanEntry.data };
+        delete cleanData._savedPassword;
+        cleanEntry.data = cleanData;
+      }
+      return cleanEntry;
+    });
+  }
   return copy;
 }
 

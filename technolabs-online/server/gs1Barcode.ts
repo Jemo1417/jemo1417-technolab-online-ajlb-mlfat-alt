@@ -96,14 +96,32 @@ const MONTH_NAMES: Record<string, number> = {
   DEC: 12, DECEMBER: 12,
 };
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() + 1 === month && d.getUTCDate() === day;
+}
+
 export function normalizeIsoDate(input?: string | null): string {
   const val = String(input || "").trim();
   if (!val) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
+  const exactIso = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (exactIso) {
+    const y = Number(exactIso[1]);
+    const m = Number(exactIso[2]);
+    const d = Number(exactIso[3]);
+    return isValidCalendarDate(y, m, d) ? val : "";
+  }
   if (/^\d{6}$/.test(val)) return formatGs1YyMmDd(val);
   const ymdSlash = val.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/);
   if (ymdSlash) {
-    return `${ymdSlash[1]}-${ymdSlash[2].padStart(2, "0")}-${ymdSlash[3].padStart(2, "0")}`;
+    const y = Number(ymdSlash[1]);
+    const m = Number(ymdSlash[2]);
+    const d = Number(ymdSlash[3]);
+    return isValidCalendarDate(y, m, d)
+      ? `${ymdSlash[1]}-${ymdSlash[2].padStart(2, "0")}-${ymdSlash[3].padStart(2, "0")}`
+      : "";
   }
   const dmySlash = val.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
   if (dmySlash) {
@@ -111,18 +129,21 @@ export function normalizeIsoDate(input?: string | null): string {
     const second = Number(dmySlash[2]);
     const day = second > 12 && first <= 12 ? second : first;
     const month = second > 12 && first <= 12 ? first : second;
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+    const year = Number(dmySlash[3]);
+    if (isValidCalendarDate(year, month, day)) {
       return `${dmySlash[3]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
     }
+    return "";
   }
   const dmyTwoYr = val.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2})$/);
   if (dmyTwoYr) {
     const day = Number(dmyTwoYr[1]);
     const month = Number(dmyTwoYr[2]);
     const year = 2000 + Number(dmyTwoYr[3]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+    if (isValidCalendarDate(year, month, day)) {
       return `${String(year)}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
     }
+    return "";
   }
   const ymOnly = val.match(/^(\d{4})[\/.-](\d{1,2})$/);
   if (ymOnly) {
@@ -447,8 +468,8 @@ export function parseGs1Barcode(rawInput?: string | null): ParsedBarcodeResult {
       continue;
     }
 
-    // Variable-length AI 10 (Batch / LOT Number)
-    if (ai2 === "10" && (hasKnownAi || stream.length >= 6)) {
+    // Variable-length AI 10 (Batch / LOT Number) — require prior GS1 context or FNC1 separator
+    if (ai2 === "10" && (hasKnownAi || stream.includes(FNC1))) {
       const valStart = idx + 2;
       const endIdx = findNextUnparenthesizedAiBoundary(stream, valStart, "10");
       const rawLot = stream.slice(valStart, endIdx).replace(new RegExp(FNC1, "g"), "").trim();

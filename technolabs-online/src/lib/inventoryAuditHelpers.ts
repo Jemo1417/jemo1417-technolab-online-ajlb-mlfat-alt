@@ -27,21 +27,26 @@ export function classifyInventoryItemForAudit(
   fallbackIndex = 0,
   sourceTag = "Inventory Dashboard"
 ): NormalizedAuditInventoryRow {
-  const pack = Math.max(1, Number(raw.pack_size || 1));
+  const safeNum = (v: unknown, fallback = 0) => {
+    if (v === undefined || v === null || String(v).trim() === "") return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const pack = Math.max(1, safeNum(raw.pack_size, 1));
   const quantity =
-    raw.quantity !== undefined && raw.quantity !== null
-      ? Math.max(0, Number(raw.quantity) || 0)
+    raw.quantity !== undefined && raw.quantity !== null && String(raw.quantity).trim() !== ""
+      ? Math.max(0, safeNum(raw.quantity, 0))
       : Math.max(
           0,
-          Number(raw.lab_boxes || 0) * pack +
-            Number(raw.lab_carts || 0) +
-            Number(raw.wh_boxes || 0) * pack
+          safeNum(raw.lab_boxes, 0) * pack +
+            safeNum(raw.lab_carts, 0) +
+            safeNum(raw.wh_boxes, 0) * pack
         );
 
   const minThreshold =
-    raw.minThreshold !== undefined && raw.minThreshold !== null
-      ? Math.max(0, Number(raw.minThreshold) || 1)
-      : Math.max(1, Number(raw.min_level || raw.minLevel || 2));
+    raw.minThreshold !== undefined && raw.minThreshold !== null && String(raw.minThreshold).trim() !== ""
+      ? Math.max(0, safeNum(raw.minThreshold, 2))
+      : Math.max(1, safeNum(raw.min_level ?? raw.minLevel, 2));
 
   const expiryDate = normalizeDateKey(raw.expiryDate ?? raw.expiry) || "—";
   let daysToExpiry: number | null = null;

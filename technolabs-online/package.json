@@ -15,7 +15,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test server/*.test.ts src/lib/*.test.ts firestore.rules.test.ts",
+    "test": "tsx --test server/*.test.ts src/lib/*.test.ts functions/**/*.test.ts firestore.rules.test.ts",
     "cf:verify": "node scripts/verify-cloudflare-config.mjs",
     "cf:d1:migrate": "npx wrangler d1 execute technolabs_db --remote --file=schema.sql",
     "cf:dns": "node scripts/configure-cloudflare-dns.mjs",

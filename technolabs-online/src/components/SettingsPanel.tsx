@@ -558,11 +558,13 @@ function SavedDevicesAndOAuthSection() {
   const [totpSvg, setTotpSvg] = useState<string>("");
   const [twoFaCode, setTwoFaCode] = useState<string>("");
   const [twoFaBusy, setTwoFaBusy] = useState<string>("");
+  const [active2faMethod, setActive2faMethod] = useState<"email_otp" | "totp">("email_otp");
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const authSnapshot = readStoredAuthSnapshot();
 
   const handleSendEmailOtp = async () => {
     setTwoFaBusy("email");
+    setActive2faMethod("email_otp");
     setStatusMsg("");
     const res = await sendFirstLoginEmailOtp();
     setTwoFaBusy("");
@@ -571,6 +573,7 @@ function SavedDevicesAndOAuthSection() {
 
   const handleSetupTotp = async () => {
     setTwoFaBusy("totp_setup");
+    setActive2faMethod("totp");
     setStatusMsg("");
     const res = await setupTotp2fa();
     setTwoFaBusy("");
@@ -767,7 +770,7 @@ function SavedDevicesAndOAuthSection() {
           <button
             type="button"
             disabled={!twoFaCode.trim() || twoFaBusy !== ""}
-            onClick={() => void handleVerify2fa(totpSecret ? "totp" : "email_otp")}
+            onClick={() => void handleVerify2fa(active2faMethod)}
             className="px-3 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer disabled:opacity-50"
           >
             تأكيد التفعيل

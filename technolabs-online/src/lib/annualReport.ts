@@ -125,10 +125,14 @@ export function buildAnnualReportData(
   let expiringSoonCount = 0;
   for (const item of inventory) {
     const pack = Math.max(1, Number(item.pack_size || 1));
-    const labUnits = Number(item.lab_boxes || 0) * pack + Number(item.lab_carts || 0);
+    const labUnits =
+      item.quantity !== undefined && item.quantity !== null && Number.isFinite(Number(item.quantity))
+        ? Math.max(0, Number(item.quantity))
+        : Number(item.lab_boxes || 0) * pack + Number(item.lab_carts || 0);
     if (labUnits <= 1) criticalStockCount += 1;
-    if (typeof item.expiry === "string" && item.expiry.trim()) {
-      const expMs = new Date(item.expiry).getTime();
+    const rawExpiry = item.expiryDate ?? item.expiry;
+    if (typeof rawExpiry === "string" && rawExpiry.trim()) {
+      const expMs = new Date(rawExpiry).getTime();
       if (Number.isFinite(expMs)) {
         const days = Math.ceil((expMs - nowMs) / 86400000);
         if (days <= 30) expiringSoonCount += 1;

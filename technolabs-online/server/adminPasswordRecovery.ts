@@ -267,6 +267,10 @@ export class AdminRecoveryStore {
     return Boolean(this.activeOtp && nowMs <= this.activeOtp.expiresAtMs);
   }
 
+  clearActiveOtp(): void {
+    this.activeOtp = null;
+  }
+
   clearAll(): void {
     this.activeOtp = null;
     this.rateState = {

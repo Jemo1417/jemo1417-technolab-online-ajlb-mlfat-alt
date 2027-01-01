@@ -258,3 +258,51 @@ test("updateVisitEntry reactivates a visit when pinged again after pagehide ende
   assert.equal(resumed.updated?.endedAt, undefined);
   assert.equal(resumed.updated?.durationSeconds, 180);
 });
+
+test("buildAdminSecurityOverview aggregates visits beyond index 250 and recognizes Express lastSeenAt/activeScreen heartbeats", () => {
+  const nowMs = Date.parse("2027-01-02T12:00:00.000Z");
+  const visits = Array.from({ length: 300 }, (_, i) => ({
+    visitId: `v_${i}`,
+    googleEmail: "sara@gmail.com",
+    googleName: "Sara",
+    empId: i === 299 ? "44099" : "44002",
+    empName: i === 299 ? "Late Visitor" : "Sara",
+    deviceId: "d1",
+    deviceName: "Phone",
+    userAgent: "UA",
+    authMethod: "google_gate" as const,
+    startedAt: new Date(nowMs - 60_000).toISOString(),
+    lastSeenAt: new Date(nowMs - 10_000).toISOString(),
+    durationSeconds: 10,
+    active: true,
+  }));
+
+  const overview = buildAdminSecurityOverview(
+    {
+      staff: [
+        { emp_id: "32726", name: "Jamal", role: "admin" },
+        { emp_id: "44002", name: "Sara", role: "staff" },
+        { emp_id: "44099", name: "Late Visitor", role: "staff" },
+      ],
+      _visitLogs: visits,
+    },
+    [
+      {
+        emp_id: "44002",
+        lastSeenAt: new Date(nowMs - 30_000).toISOString(),
+        activeScreen: "cold_chain",
+      },
+    ],
+    { nowMs, resendConfigured: false, resendFromEmail: DEFAULT_RESEND_FROM }
+  );
+
+  assert.equal(overview.visitLogs.length, 250);
+  assert.equal(overview.stats.totalVisits, 300);
+  assert.equal(overview.stats.visitsToday, 300);
+  const late = overview.accounts.find((a) => a.emp_id === "44099")!;
+  assert.equal(late.totalVisits, 1);
+  assert.equal(late.totalDurationSeconds, 10);
+  const sara = overview.accounts.find((a) => a.emp_id === "44002")!;
+  assert.equal(sara.onlineNow, true);
+  assert.equal(sara.lastWorkspace, "cold_chain");
+});

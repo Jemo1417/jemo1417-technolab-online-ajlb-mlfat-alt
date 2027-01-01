@@ -99,13 +99,14 @@ export const onRequestGet = async (context: { request: Request; env: Env }) => {
     if (kvData) {
       const versionHash = computeFastHashEdge(kvData);
       const etag = `"${versionHash}-${scope}"`;
+      const unscopedEtag = `"${versionHash}"`;
       if (metaOnly) {
         return new Response(
           JSON.stringify({ empty: false, versionHash, updatedAt: new Date().toISOString() }),
           { headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" } }
         );
       }
-      if (ifNoneMatch && ifNoneMatch === etag) {
+      if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === unscopedEtag)) {
         return new Response(null, {
           status: 304,
           headers: { ...corsHeaders, ETag: etag, "X-State-Hash": versionHash, "Cache-Control": "no-store" },
@@ -734,6 +735,8 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
     }
     if (existingMaster && Array.isArray(existingMaster.staff)) {
       cleanState.staff = existingMaster.staff;
+    } else if (session.isAdmin && Array.isArray(payload.staff)) {
+      cleanState.staff = payload.staff;
     }
     if (Array.isArray(cleanState.handovers)) {
       cleanState.handovers = (cleanState.handovers as Array<Record<string, unknown>>).map((h) => {
@@ -778,11 +781,13 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
           ];
           if (Array.isArray(payload.inventory)) {
             for (const item of payload.inventory.slice(0, 100) as Array<Record<string, unknown>>) {
+              const numId = Number(item.id);
+              if (!Number.isSafeInteger(numId)) continue;
               statements.push(
                 env.DB!.prepare(
-                  "INSERT INTO inventory (id, name, barcode, company, category, lot, expiry, pack_size, lab_boxes, lab_carts, wh_boxes, wh_carts, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET name=?2, lot=?6, expiry=?7, lab_boxes=?9, lab_carts=?10, wh_boxes=?11, wh_carts=?12, updated_at=CURRENT_TIMESTAMP"
+                  "INSERT INTO inventory (id, name, barcode, company, category, lot, expiry, pack_size, lab_boxes, lab_carts, wh_boxes, wh_carts, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET name=?2, barcode=?3, company=?4, category=?5, lot=?6, expiry=?7, pack_size=?8, lab_boxes=?9, lab_carts=?10, wh_boxes=?11, wh_carts=?12, updated_at=CURRENT_TIMESTAMP"
                 ).bind(
-                  Number(item.id || 0),
+                  numId,
                   String(item.name || ""),
                   String(item.barcode || ""),
                   String(item.company || ""),

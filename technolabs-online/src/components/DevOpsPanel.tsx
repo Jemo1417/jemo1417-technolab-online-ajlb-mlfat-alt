@@ -318,7 +318,10 @@ export const DevOpsPanel: React.FC<DevOpsPanelProps> = ({ onAskDevOpsAi }) => {
     }
   }, []);
 
+  const didMountLoadRef = React.useRef(false);
   useEffect(() => {
+    if (didMountLoadRef.current) return;
+    didMountLoadRef.current = true;
     runDomainVerify("technolabs.online");
     runSslStrictDiagnostic("technolabs.online");
     loadGithubAndCloudflare();

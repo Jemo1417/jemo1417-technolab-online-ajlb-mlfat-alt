@@ -175,7 +175,13 @@ export function buildLeveyJenningsSeries(
     .slice(0, 30)
     .reverse();
 
-  const refMean = filtered[0]?.mean && Number.isFinite(Number(filtered[0].mean)) ? Number(filtered[0].mean) : fallbackMean;
+  const refMean =
+    filtered[0]?.mean !== undefined &&
+    filtered[0]?.mean !== null &&
+    String(filtered[0].mean).trim() !== "" &&
+    Number.isFinite(Number(filtered[0].mean))
+      ? Number(filtered[0].mean)
+      : fallbackMean;
   const refSd = filtered[0]?.sd && Number(filtered[0].sd) > 0 ? Number(filtered[0].sd) : fallbackSd;
 
   let outOfControlCount = 0;
@@ -185,7 +191,13 @@ export function buildLeveyJenningsSeries(
   let curRun = 0;
 
   const points: LeveyJenningsPoint[] = filtered.map((w, idx) => {
-    const m = Number(w.mean) || refMean;
+    const m =
+      w.mean !== undefined &&
+      w.mean !== null &&
+      String(w.mean).trim() !== "" &&
+      Number.isFinite(Number(w.mean))
+        ? Number(w.mean)
+        : refMean;
     const s = Number(w.sd) > 0 ? Number(w.sd) : refSd;
     const val = Number(w.result);
     const z = Number.isFinite(val) && s > 0 ? Number(((val - m) / s).toFixed(2)) : 0;
@@ -248,11 +260,12 @@ export function evaluateStatSampleStatus(sample: StatSampleLike, nowMs: number =
   let tier: "OVERDUE" | "WARNING" | "ON_TRACK" = "ON_TRACK";
   let statusLabelAr = `ضمن الوقت الآمن (متبقي ${Math.ceil(remainingMin)} د) 🟢`;
 
+  const warnSec = targetMin >= 20 ? (targetMin - 10) * 60 : Math.round(targetMin * 60 * 0.78);
   if (elapsedSec > targetMin * 60) {
     tier = "OVERDUE";
     const overMin = Math.ceil((elapsedSec - targetMin * 60) / 60);
     statusLabelAr = `متأخر عن الهدف بـ ${overMin} دقيقة! 🚨`;
-  } else if (elapsedSec >= 35 * 60) {
+  } else if (elapsedSec >= warnSec) {
     tier = "WARNING";
     statusLabelAr = `تنبيه اقتراب المهلة (${Math.ceil(remainingMin)} د متبقية) ⚠️`;
   }
@@ -333,7 +346,8 @@ export function classifyBloodUnits(units: BloodUnitLike[], nowDate: Date = new D
     }
     const groupKey = String(u.aboRh || "Unknown").trim();
     byAboRh[groupKey] = (byAboRh[groupKey] || 0) + 1;
-    if (String(u.crossmatchStatus || "").toLowerCase().includes("compatible")) {
+    const cm = String(u.crossmatchStatus || "").toLowerCase();
+    if (cm.includes("compatible") && !cm.includes("incompatible")) {
       compatibleCount++;
     }
     return {
@@ -366,13 +380,21 @@ export function calculateKitUsageMetrics(
   const perItem = (inventory || []).map((item) => {
     const testsPerKit = Math.max(1, Number(item.tests_per_kit) || 100);
     const dispensedCarts = (dispenseHistory || [])
-      .filter(
-        (d) =>
-          (d.itemId !== undefined && String(d.itemId) === String(item.id)) ||
+      .filter((d) => {
+        if (d.itemId !== undefined && d.itemId !== null && String(d.itemId).trim() !== "") {
+          return String(d.itemId) === String(item.id);
+        }
+        return (
           (d.barcode && item.barcode && d.barcode === item.barcode) ||
           (d.name && d.name === item.name)
-      )
-      .reduce((acc, d) => acc + Math.max(1, Number(d.qty) || 1), 0);
+        );
+      })
+      .reduce((acc, d) => {
+        const rawQty = Number(d.qty);
+        const qty =
+          d.qty !== undefined && d.qty !== null && Number.isFinite(rawQty) ? Math.max(0, rawQty) : 1;
+        return acc + qty;
+      }, 0);
 
     const expectedTests = dispensedCarts * testsPerKit;
     const reportedTests = Number(reportedTestsByName[item.name] || 0);
@@ -424,8 +446,8 @@ export function evaluateFridgeTempRange(fridgeName: string, rangeStr: string, te
       valueC: null,
       minC: null,
       maxC: null,
-      inRange: true,
-      severity: "OK" as const,
+      inRange: false,
+      severity: "WARNING" as const,
       reasonAr: "تعذر استخراج رقم درجة الحرارة",
     };
   }
@@ -449,8 +471,13 @@ export function evaluateFridgeTempRange(fridgeName: string, rangeStr: string, te
     };
   }
 
-  // Range "2°C - 8°C" or "-25 to -15"
-  const bounds = cleanRange.match(/-?\d+(\.\d+)?/g);
+  // Range "2°C - 8°C", "2-8°C", or "-25 to -15"
+  const explicitRangeMatch = cleanRange.match(
+    /(-?\d+(?:\.\d+)?)\s*(?:°\s*c|c|°)?\s*(?:to|إلى|الى|–|—|-)\s*(-?\d+(?:\.\d+)?)/i
+  );
+  const bounds = explicitRangeMatch
+    ? [explicitRangeMatch[1], explicitRangeMatch[2]]
+    : cleanRange.match(/-?\d+(\.\d+)?/g);
   if (bounds && bounds.length >= 2) {
     const a = parseFloat(bounds[0]);
     const b = parseFloat(bounds[1]);

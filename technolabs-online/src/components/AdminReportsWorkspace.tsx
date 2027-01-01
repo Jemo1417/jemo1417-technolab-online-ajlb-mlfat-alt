@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { getSessionAuthHeaders } from "../lib/authHeaders";
 import {
   AlertTriangle,
   Calendar,
@@ -166,7 +167,11 @@ export const AdminReportsWorkspace: React.FC<AdminReportsWorkspaceProps> = ({
     setLoadingSync(true);
     try {
       setLocalInventory(readLocalInventory());
-      const res = await fetch("/api/worker", { cache: "no-store" });
+      const res = await fetch("/api/worker", {
+        cache: "no-store",
+        credentials: "include",
+        headers: getSessionAuthHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         if (data && !data.empty) {

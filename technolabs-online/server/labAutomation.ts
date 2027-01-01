@@ -673,13 +673,23 @@ export function resolveActiveShiftWindow(nowDate: Date = new Date()): ActiveShif
 function doesShiftPeriodMatch(periodStr: string, windowCode: ShiftWindowCode): boolean {
   const p = String(periodStr || "").toLowerCase();
   if (!p) return false;
+  // Parse explicit 24h range start time (e.g. "07:00 - 15:00", "15:00 - 23:00", "23:00 - 07:00")
+  const rangeMatch = p.match(/(\d{1,2})\s*:\s*\d{2}\s*(?:[-–—]|to|إلى|الى)\s*(\d{1,2})\s*:\s*\d{2}/i);
+  if (rangeMatch) {
+    const startHour = Number(rangeMatch[1]);
+    if (Number.isFinite(startHour) && startHour >= 0 && startHour <= 23) {
+      if (windowCode === "MORNING") return startHour >= 6 && startHour <= 13;
+      if (windowCode === "EVENING") return startHour >= 14 && startHour <= 21;
+      return startHour >= 22 || startHour <= 5;
+    }
+  }
   if (windowCode === "MORNING") {
-    return /صباح|morning|07|08|7:|8:|am\b|15:00|3\s*pm/.test(p) && !/مسائ|evening|ليلي|night/.test(p);
+    return /صباح|morning|\b0?[6789]:|\bam\b/.test(p) && !/مسائ|evening|ليلي|night/.test(p);
   }
   if (windowCode === "EVENING") {
-    return /مسائ|عصر|evening|afternoon|15:|16:|3:|4:|23:00/.test(p) && !/صباح|morning|ليلي|night/.test(p);
+    return /مسائ|عصر|evening|afternoon|\b1[4567]:|\b[234]\s*pm\b/.test(p) && !/صباح|morning|ليلي|night/.test(p);
   }
-  return /ليلي|night|23:|00:|11\s*pm|7\s*am/.test(p);
+  return /ليلي|night|\b2[23]:|\b00:|\b11\s*pm\b|\b7\s*am\b/.test(p);
 }
 
 function doesShiftDayMatch(daysStr: string | undefined, win: ActiveShiftWindow): boolean {
@@ -1045,6 +1055,9 @@ export function advancePurchaseOrderState(
   const nowIso = nowDate.toISOString();
 
   if (action === "SUBMIT_FOR_APPROVAL") {
+    if (po.status !== "DRAFT") {
+      return { ok: false, errorAr: "يمكن إرسال المسودات فقط للاعتماد.", po };
+    }
     return {
       ok: true,
       po: { ...po, status: "PENDING_SUPERVISOR", updatedAt: nowIso },
@@ -1054,6 +1067,9 @@ export function advancePurchaseOrderState(
   if (action === "SUPERVISOR_APPROVE") {
     if (!["supervisor", "head_section", "admin", "director"].includes(role)) {
       return { ok: false, errorAr: "اعتماد المشرف متاح للمشرف أو الأدمن أو المدير فقط.", po };
+    }
+    if (po.status !== "DRAFT" && po.status !== "PENDING_SUPERVISOR") {
+      return { ok: false, errorAr: "تم اعتماد أو معالجة هذه الطلبية مسبقاً ولا يمكن إعادتها لمرحلة المشرف.", po };
     }
     return {
       ok: true,
@@ -1070,6 +1086,9 @@ export function advancePurchaseOrderState(
   if (action === "FINAL_APPROVE") {
     if (!["admin", "director"].includes(role)) {
       return { ok: false, errorAr: "الاعتماد النهائي لطلبية الشراء مخصص للأدمن أو مدير المختبر فقط.", po };
+    }
+    if (!["DRAFT", "PENDING_SUPERVISOR", "PENDING_DIRECTOR"].includes(po.status)) {
+      return { ok: false, errorAr: "الطلبية معتمدة أو منفذة مسبقاً ولا يمكن إعادة اعتمادها.", po };
     }
     return {
       ok: true,
@@ -1101,6 +1120,12 @@ export function advancePurchaseOrderState(
   }
 
   if (action === "MARK_RECEIVED") {
+    if (!["supervisor", "head_section", "admin", "director"].includes(role)) {
+      return { ok: false, errorAr: "تأكيد استلام طلبية الشراء متاح للمشرف أو الأدمن أو المدير فقط.", po };
+    }
+    if (po.status !== "APPROVED" && po.status !== "DISPATCHED") {
+      return { ok: false, errorAr: "يلزم اعتماد أو إرسال طلبية الشراء قبل تسجيل الاستلام.", po };
+    }
     return {
       ok: true,
       po: {

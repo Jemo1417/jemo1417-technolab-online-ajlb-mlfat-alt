@@ -719,6 +719,20 @@ export async function handleEdgeAuthRequest(
         );
       }
 
+      const linkLockKey = `link:${clientIp}:${linkEmpId}`;
+      const linkLock = await checkEdgeLoginLockout(env, linkLockKey);
+      if (linkLock.locked) {
+        return jsonResponse(
+          {
+            success: false,
+            retryAfterSec: linkLock.retryAfterSec,
+            error: "تم إيقاف محاولات ربط الحساب مؤقتاً بسبب محاولات خاطئة متكررة.",
+          },
+          429,
+          request
+        );
+      }
+
       const savedPwds = (
         master.staffPasswords && typeof master.staffPasswords === "object" ? master.staffPasswords : {}
       ) as Record<string, string>;
@@ -759,6 +773,9 @@ export async function handleEdgeAuthRequest(
 
     const matched = staffList.find((s) => String(s.emp_id || "").trim() === resolvedEmpId);
     const isAdmin = resolvedEmpId === DEFAULT_ADMIN_EMP_ID;
+    if (!isAdmin && staffList.length > 0 && !matched) {
+      return jsonResponse({ success: false, error: "لم يعد هذا الحساب نشطاً في النظام." }, 403, request);
+    }
     const role = isAdmin ? "admin" : matched?.role && matched.role !== "admin" ? String(matched.role) : "staff";
 
     if (!isAdmin) {
@@ -829,6 +846,12 @@ export async function handleEdgeAuthRequest(
       ? (master.staff as Array<Record<string, unknown>>)
       : [];
     const matched = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+    if (!isAdmin && staffList.length > 0 && !matched) {
+      return attachSetCookies(
+        jsonResponse({ success: false, error: "لم يعد هذا الحساب نشطاً في النظام." }, 401, request),
+        buildSessionCookieList(request, { clear: true })
+      );
+    }
     const role = isAdmin ? "admin" : matched?.role && matched.role !== "admin" ? String(matched.role) : rotated.session.role || "staff";
 
     if (!isAdmin) {
@@ -906,11 +929,31 @@ export async function handleEdgeAuthRequest(
       return jsonResponse({ success: false, authenticated: false }, 401, request);
     }
     const master = await readMasterStateEdge(env);
+    const tokenVersions =
+      master._tokenVersions && typeof master._tokenVersions === "object"
+        ? (master._tokenVersions as Record<string, unknown>)
+        : {};
+    const expectedTv = Number(tokenVersions[sess.empId] || 0);
+    if (Number.isFinite(expectedTv) && expectedTv > 0 && (sess.tokenVersion ?? 0) < expectedTv) {
+      return jsonResponse({ success: false, authenticated: false, error: "تم إنهاء الجلسة." }, 401, request);
+    }
     const staffList = Array.isArray(master.staff)
       ? (master.staff as Array<Record<string, unknown>>)
       : [];
     const matched = staffList.find((s) => String(s.emp_id || "").trim() === sess.empId);
     const isAdmin = Boolean(sess.isAdmin || sess.empId === DEFAULT_ADMIN_EMP_ID);
+    if (!isAdmin && staffList.length > 0 && !matched) {
+      return jsonResponse({ success: false, authenticated: false, error: "لم يعد هذا الحساب نشطاً." }, 401, request);
+    }
+    if (!isAdmin) {
+      const eff = resolveEffectiveAccessEdge(master.accessGovernance, {
+        emp_id: sess.empId,
+        role: String(matched?.role || sess.role || "staff"),
+      });
+      if (eff.suspended) {
+        return jsonResponse({ success: false, authenticated: false, error: "تم إيقاف هذا الحساب مؤقتاً." }, 403, request);
+      }
+    }
     const role = isAdmin ? "admin" : String(matched?.role || sess.role || "staff");
     const adminDisplayName = resolveAdminDisplayNameEdge(master);
     const userName = isAdmin
@@ -1162,7 +1205,7 @@ export async function handleEdgeAuthRequest(
     const isOwnerAdmin = Boolean(
       identity.emailVerified && ownerEmails.includes(String(identity.email).trim().toLowerCase())
     );
-    const matchedByEmail = findStaffByIdentifier(master, identity.email);
+    const matchedByEmail = identity.emailVerified ? findStaffByIdentifier(master, identity.email) : null;
     const matchedEmpId = isOwnerAdmin ? DEFAULT_ADMIN_EMP_ID : matchedByEmail?.empId || "";
 
     const gateRecord: EdgeTrustedGoogleDeviceRecord = {
@@ -1662,8 +1705,18 @@ export async function handleEdgeAuthRequest(
       if (!secret) {
         return jsonResponse({ success: false, error: "لم يتم إنشاء مفتاح المصادقة بعد. اضغط على إعداد التطبيق أولاً." }, 400, request);
       }
+      const totpLockKey = `totp_verify:${clientIp}:${actor.empId}`;
+      const totpLock = await checkEdgeLoginLockout(env, totpLockKey);
+      if (totpLock.locked) {
+        return jsonResponse(
+          { success: false, retryAfterSec: totpLock.retryAfterSec, error: "تم إيقاف التحقق مؤقتاً بسبب محاولات متكررة خاطئة." },
+          429,
+          request
+        );
+      }
       const validTotp = await verifyTotpCode(secret, code, nowMs, 1);
       if (!validTotp) {
+        await recordEdgeLoginFailure(env, totpLockKey, 5, 900);
         return jsonResponse({ success: false, error: "الرمز من تطبيق المصادقة غير صحيح. تأكد من وقت الجهاز." }, 401, request);
       }
       backupCodes = generateBackupCodes(8);
@@ -1767,6 +1820,16 @@ export async function handleEdgeAuthRequest(
         request
       );
     }
+    const empRecRateKey = `recovery_emp:${found.empId}`;
+    const empRecLock = await checkEdgeLoginLockout(env, empRecRateKey);
+    if (empRecLock.locked) {
+      return jsonResponse(
+        { success: false, retryAfterSec: empRecLock.retryAfterSec, error: "تم إرسال رمز استعادة لهذا الحساب مؤخراً. يرجى الانتظار قليلاً." },
+        429,
+        request
+      );
+    }
+    await recordEdgeLoginFailure(env, empRecRateKey, 3, 600);
 
     const profiles = (
       master._staff2fa && typeof master._staff2fa === "object" ? master._staff2fa : {}

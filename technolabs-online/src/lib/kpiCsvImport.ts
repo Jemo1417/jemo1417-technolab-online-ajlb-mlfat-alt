@@ -214,7 +214,9 @@ function parseNumericCell(raw: string | undefined): { value: number | null; dirH
 
   let unitHint: string | null = null;
   if (cleaned.includes("%")) unitHint = "%";
-  else if (/(min|دقيقة|د)/i.test(cleaned)) unitHint = "min";
+  else if (/(?:^|[\s\d/])(?:minutes?|mins?|دقيقة|دقائق)(?:$|[\s/])|(?:^|[\s\d])د(?:\s|$)/i.test(cleaned)) {
+    unitHint = "min";
+  }
 
   const match = cleaned.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
   if (!match) {

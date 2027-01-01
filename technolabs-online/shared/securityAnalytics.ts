@@ -72,6 +72,7 @@ export interface ActiveHeartbeatLike {
   role?: string;
   activeWorkspace?: string;
   activeTab?: string;
+  activeScreen?: string;
   lastSeenMs?: number;
   lastSeenAt?: string;
 }
@@ -338,8 +339,8 @@ export function buildAdminSecurityOverview(
   const onlineByEmp = new Map<string, ActiveHeartbeatLike>();
   for (const s of activeHeartbeatSessions) {
     if (!s || !s.emp_id) continue;
-    const lastMs = Number(s.lastSeenMs || 0);
-    if (nowMs - lastMs <= ONLINE_WINDOW_MS) {
+    const lastMs = Number(s.lastSeenMs) || (s.lastSeenAt ? Date.parse(s.lastSeenAt) : 0);
+    if (Number.isFinite(lastMs) && lastMs > 0 && nowMs - lastMs <= ONLINE_WINDOW_MS) {
       onlineByEmp.set(String(s.emp_id).trim(), s);
     }
   }
@@ -353,28 +354,37 @@ export function buildAdminSecurityOverview(
     }
   }
 
-  // Visit stats per employee
+  // Visit stats per employee aggregated over ALL valid visit logs (before slicing display list)
+  const validVisits = visitsRaw.filter((v) => v && typeof v === "object" && v.visitId);
   const visitsByEmp = new Map<string, { count: number; durationSeconds: number; lastEmail: string }>();
-  const visitLogs: AdminSecurityVisitRow[] = visitsRaw
-    .filter((v) => v && typeof v === "object" && v.visitId)
-    .slice(0, 250)
-    .map((v) => {
-      const lastMs = Date.parse(v.lastSeenAt || v.startedAt);
-      const onlineNow = Boolean(v.active && Number.isFinite(lastMs) && nowMs - lastMs <= ONLINE_WINDOW_MS);
-      const empKey = String(v.empId || "").trim();
-      if (empKey) {
-        const cur = visitsByEmp.get(empKey) || { count: 0, durationSeconds: 0, lastEmail: "" };
-        cur.count += 1;
-        cur.durationSeconds += Math.max(0, Number(v.durationSeconds) || 0);
-        if (!cur.lastEmail && v.googleEmail) cur.lastEmail = v.googleEmail;
-        visitsByEmp.set(empKey, cur);
-      }
-      return {
+  const onlineEmpFromVisits = new Set<string>();
+  let visitsToday = 0;
+  let activeVisitsNow = 0;
+
+  const visitLogs: AdminSecurityVisitRow[] = [];
+  for (let i = 0; i < validVisits.length; i += 1) {
+    const v = validVisits[i];
+    const lastMs = Date.parse(v.lastSeenAt || v.startedAt);
+    const onlineNow = Boolean(v.active && Number.isFinite(lastMs) && nowMs - lastMs <= ONLINE_WINDOW_MS);
+    if (String(v.startedAt || "").slice(0, 10) === todayStr) visitsToday += 1;
+    if (onlineNow) activeVisitsNow += 1;
+    const empKey = String(v.empId || "").trim();
+    if (empKey) {
+      const cur = visitsByEmp.get(empKey) || { count: 0, durationSeconds: 0, lastEmail: "" };
+      cur.count += 1;
+      cur.durationSeconds += Math.max(0, Number(v.durationSeconds) || 0);
+      if (!cur.lastEmail && v.googleEmail) cur.lastEmail = v.googleEmail;
+      visitsByEmp.set(empKey, cur);
+      if (onlineNow) onlineEmpFromVisits.add(empKey);
+    }
+    if (i < 250) {
+      visitLogs.push({
         ...v,
         onlineNow,
         durationLabel: formatDurationArabic(v.durationSeconds),
-      };
-    });
+      });
+    }
+  }
 
   // Trusted devices (strip tokenHash completely)
   const trustedByEmp = new Map<string, number>();
@@ -433,7 +443,7 @@ export function buildAdminSecurityOverview(
       validStaffEmail ||
       "";
     const activated = isAdmin ? true : Boolean(prof?.activated);
-    const onlineFromVisit = visitLogs.some((v) => v.empId === empId && v.onlineNow);
+    const onlineFromVisit = onlineEmpFromVisits.has(empId);
 
     accounts.push({
       emp_id: empId,
@@ -448,7 +458,7 @@ export function buildAdminSecurityOverview(
       totpEnabled: Boolean(prof?.totpEnabled && prof?.totpSecret),
       onlineNow: Boolean(hb || onlineFromVisit),
       lastSeenAt: hb?.lastSeenAt || prof?.lastLoginAt || "",
-      lastWorkspace: String(hb?.activeTab || hb?.activeWorkspace || ""),
+      lastWorkspace: String(hb?.activeTab || hb?.activeWorkspace || hb?.activeScreen || ""),
       totalVisits: vStat?.count || 0,
       totalDurationSeconds: vStat?.durationSeconds || 0,
       totalDurationLabel: formatDurationArabic(vStat?.durationSeconds || 0),
@@ -469,8 +479,6 @@ export function buildAdminSecurityOverview(
   const onlineCount = accounts.filter((a) => a.onlineNow).length;
   const emailOtpCount = accounts.filter((a) => a.emailOtpEnabled).length;
   const totpCount = accounts.filter((a) => a.totpEnabled).length;
-  const visitsToday = visitLogs.filter((v) => String(v.startedAt || "").slice(0, 10) === todayStr).length;
-  const activeVisitsNow = visitLogs.filter((v) => v.onlineNow).length;
   const trustedDevicesCount = trustedDevices.filter(
     (d) => !d.revoked && Date.parse(d.expiresAt) > nowMs
   ).length;
@@ -483,7 +491,7 @@ export function buildAdminSecurityOverview(
       onlineCount,
       emailOtpCount,
       totpCount,
-      totalVisits: visitsRaw.length,
+      totalVisits: validVisits.length,
       visitsToday,
       activeVisitsNow,
       trustedDevicesCount,

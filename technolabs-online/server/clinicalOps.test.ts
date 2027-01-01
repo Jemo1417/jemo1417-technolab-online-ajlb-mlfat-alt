@@ -125,3 +125,42 @@ test("evaluateCompetencyRecord tracks 6 CAP elements and <=30d expiry warnings",
   assert.equal(eval1.isExpiringSoon, true);
   assert.equal(eval1.isComplete, false);
 });
+
+test("clinicalOps regression checks: incompatible blood units, hyphenated 2-8C range, unparseable temp, and dynamic STAT warning", () => {
+  const blood = classifyBloodUnits(
+    [
+      { id: 1, unitId: "W200", aboRh: "O+", expiry: "2027-05-01", crossmatchStatus: "Compatible" },
+      { id: 2, unitId: "W201", aboRh: "A+", expiry: "2027-05-01", crossmatchStatus: "Incompatible" },
+    ],
+    new Date("2026-11-16T00:00:00Z")
+  );
+  assert.equal(blood.compatibleCount, 1);
+
+  assert.equal(evaluateFridgeTempRange("Core #2", "2-8°C", "4.0°C").inRange, true);
+  assert.equal(evaluateFridgeTempRange("Core #2", "2-8°C", "-5.0°C").inRange, false);
+  assert.equal(evaluateFridgeTempRange("Core #2", "2-8°C", "ERR").inRange, false);
+
+  const now = 1_700_000_000_000;
+  assert.equal(
+    evaluateStatSampleStatus({ id: 1, sampleId: "S3", test: "Troponin", targetMin: 30, createdAtMs: now - 25 * 60_000 }, now).tier,
+    "WARNING"
+  );
+  assert.equal(
+    evaluateStatSampleStatus({ id: 2, sampleId: "S4", test: "Routine", targetMin: 120, createdAtMs: now - 40 * 60_000 }, now).tier,
+    "ON_TRACK"
+  );
+
+  const lj = buildLeveyJenningsSeries([{ testName: "ZeroMean", result: 0.5, mean: 0, sd: 1 }], "ZeroMean");
+  assert.equal(lj.points[0].mean, 0);
+  assert.equal(lj.points[0].zScore, 0.5);
+
+  const kit = calculateKitUsageMetrics(
+    [
+      { id: 1, name: "Glucose", barcode: "BG1", tests_per_kit: 100 },
+      { id: 2, name: "Glucose", barcode: "BG1", tests_per_kit: 100 },
+    ],
+    [{ itemId: 1, barcode: "BG1", name: "Glucose", qty: 2 }]
+  );
+  assert.equal(kit.perItem[0].dispensedCarts, 2);
+  assert.equal(kit.perItem[1].dispensedCarts, 0);
+});

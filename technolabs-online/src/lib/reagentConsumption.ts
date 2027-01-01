@@ -112,14 +112,14 @@ export function normalizeReagentCategory(raw?: string | null): ReagentCategory {
   if (value.includes("biochem") || value.includes("chem") || value.includes("كيمياء")) {
     return "Biochemistry";
   }
+  if (value.includes("blood") || value.includes("bank") || value.includes("بنك")) {
+    return "Blood Bank";
+  }
   if (value.includes("hemato") || value.includes("cbc") || value.includes("دم")) {
     return "Hematology";
   }
   if (value.includes("immuno") || value.includes("sero") || value.includes("مناعة")) {
     return "Immunology";
-  }
-  if (value.includes("blood") || value.includes("bank") || value.includes("بنك")) {
-    return "Blood Bank";
   }
   return "Other";
 }

@@ -166,8 +166,18 @@ export function savePersistentSession(payload: PersistentSessionPayload): Active
       ls?.removeItem(ADMIN_TOKEN_KEY);
     }
     if (payload.refreshToken || payload.deviceSessionId) {
-      const prevRaw = ls?.getItem(PERSISTENT_SESSION_KEY);
-      const prev = prevRaw ? (JSON.parse(prevRaw) as Record<string, unknown>) : {};
+      let prev: Record<string, unknown> = {};
+      try {
+        const prevRaw = ls?.getItem(PERSISTENT_SESSION_KEY);
+        if (prevRaw) {
+          const parsed = JSON.parse(prevRaw) as Record<string, unknown>;
+          if (parsed && typeof parsed === "object" && String(parsed.emp_id || "") === empId) {
+            prev = parsed;
+          }
+        }
+      } catch {
+        prev = {};
+      }
       ls?.setItem(
         PERSISTENT_SESSION_KEY,
         JSON.stringify({
@@ -179,6 +189,19 @@ export function savePersistentSession(payload: PersistentSessionPayload): Active
           emp_id: empId,
         })
       );
+    } else {
+      // Clear stale refresh token belonging to a different employee
+      try {
+        const prevRaw = ls?.getItem(PERSISTENT_SESSION_KEY);
+        if (prevRaw) {
+          const parsed = JSON.parse(prevRaw) as Record<string, unknown>;
+          if (parsed && String(parsed.emp_id || "") !== empId) {
+            ls?.removeItem(PERSISTENT_SESSION_KEY);
+          }
+        }
+      } catch {
+        ls?.removeItem(PERSISTENT_SESSION_KEY);
+      }
     }
   } catch {
     // Non-fatal storage error (e.g., private browsing quota)

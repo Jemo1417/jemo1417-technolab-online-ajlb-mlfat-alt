@@ -113,8 +113,28 @@ export function evaluateEqaSubmission(
   input: EqaSubmissionInput,
   nowDate: Date = new Date()
 ): EqaEvaluatedRecord {
-  const sd = Math.abs(Number(input.peerSd)) > 0 ? Math.abs(Number(input.peerSd)) : 1;
-  const sdi = Number(((Number(input.labValue) - Number(input.peerMean)) / sd).toFixed(2));
+  const labNum = Number(input.labValue);
+  const meanNum = Number(input.peerMean);
+  const rawSd = Number(input.peerSd);
+  if (
+    !Number.isFinite(labNum) ||
+    !Number.isFinite(meanNum) ||
+    !Number.isFinite(rawSd) ||
+    rawSd <= 0
+  ) {
+    return {
+      ...input,
+      id: input.id || `EQA_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      sdi: NaN,
+      absSdi: NaN,
+      status: "REVIEW",
+      statusLabelAr: "بيانات غير صالحة لحساب SDI — يرجى مراجعة القيمة والانحراف المعياري ⚠️",
+      requiresCapa: false,
+      submittedAt: input.submittedAt || nowDate.toISOString(),
+    };
+  }
+  const sd = Math.abs(rawSd);
+  const sdi = Number(((labNum - meanNum) / sd).toFixed(2));
   const absSdi = Math.abs(sdi);
 
   let status: EqaEvaluatedRecord["status"] = "ACCEPTABLE";
@@ -427,9 +447,13 @@ export function parseInstrumentImportData(
     const cols = lines[idx].split(",").map((c) => c.trim());
     if (cols.length < 2) continue;
     const testName = cols[iTest] || "Unknown Test";
-    const val = Number(cols[iVal]);
-    const mean = Number(cols[iMean]);
-    const sd = Number(cols[iSd]);
+    const rawValStr = cols[iVal] ?? "";
+    const rawMeanStr = cols[iMean] ?? "";
+    const rawSdStr = cols[iSd] ?? "";
+    if (!rawValStr) continue;
+    const val = Number(rawValStr);
+    const mean = rawMeanStr !== "" ? Number(rawMeanStr) : NaN;
+    const sd = rawSdStr !== "" ? Number(rawSdStr) : NaN;
     if (!Number.isFinite(val)) continue;
 
     const effMean = Number.isFinite(mean) ? mean : val;

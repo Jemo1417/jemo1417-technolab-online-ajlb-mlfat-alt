@@ -112,3 +112,19 @@ test("buildAnnualReportData computes deterministic annual lab summary, CAPA rate
   assert.ok(html.includes("annual_reports_mgmt"));
   assert.ok(html.includes("86%"));
 });
+
+test("buildAnnualReportData reads quantity and expiryDate schema items without false critical stock", () => {
+  const report = buildAnnualReportData(
+    {
+      inventory: [
+        { id: "q1", name: "Reagent Qty Schema", quantity: 10, expiryDate: "2027-09-01" },
+      ],
+    },
+    {
+      year: 2026,
+      now: new Date("2026-12-01T00:00:00Z"),
+    }
+  );
+  assert.equal(report.criticalStockCount, 0);
+  assert.equal(report.expiringSoonCount, 0);
+});

@@ -721,10 +721,12 @@ export function computeAccreditationReadiness(
   // 3. Cold Chain stability
   let inRangeFridges = 0;
   for (const f of fridges) {
-    const temp = Number(String(f.temp ?? f.currentTemp ?? "").replace(/[^0-9.-]/g, ""));
+    const rawTemp = String(f.temp ?? f.currentTemp ?? "").trim();
+    const cleanedTemp = rawTemp.replace(/[^0-9.-]/g, "");
+    const temp = cleanedTemp ? Number(cleanedTemp) : NaN;
     const min = Number(String(f.min ?? 2).replace(/[^0-9.-]/g, ""));
     const max = Number(String(f.max ?? 8).replace(/[^0-9.-]/g, ""));
-    if (!Number.isFinite(temp) || (temp >= min && temp <= max)) {
+    if (Number.isFinite(temp) && Number.isFinite(min) && Number.isFinite(max) && temp >= min && temp <= max) {
       inRangeFridges += 1;
     }
   }

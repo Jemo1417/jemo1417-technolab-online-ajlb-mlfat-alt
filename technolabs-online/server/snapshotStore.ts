@@ -205,7 +205,7 @@ export function revokeUserSessions(targetEmpId: string, reason = "تم إنها�
   const cleanTarget = String(targetEmpId || "").trim();
   if (cleanTarget === DEFAULT_ADMIN_EMP_ID) return 0;
 
-  if (cleanTarget === "ALL_NON_ADMIN") {
+  if (cleanTarget === "ALL_NON_ADMIN" || cleanTarget === "ALL") {
     for (const [key, hb] of activeHeartbeats.entries()) {
       if (!hb.isPrimaryAdmin) activeHeartbeats.delete(key);
     }
@@ -390,6 +390,13 @@ export function getSnapshotPayload(id: string): StoredSnapshotFile | null {
   }
 }
 
+const LIVE_SECURITY_PRESERVE_KEYS = [
+  "_deviceSessions",
+  "_trustedGoogleDevices",
+  "_pendingOtps",
+  "_tokenVersions",
+] as const;
+
 export function restoreSnapshot(id: string): {
   restored: SnapshotSummary;
   versionHash: string;
@@ -399,7 +406,16 @@ export function restoreSnapshot(id: string): {
   if (!snap || !snap.master_state) {
     throw new Error("نقطة الاستعادة غير موجودة أو تالفة.");
   }
-  const saved = saveMasterState(snap.master_state);
+  const current = (readStoredDatabase().master_state || {}) as Record<string, unknown>;
+  const mergedRestore: Record<string, unknown> = { ...snap.master_state };
+  for (const key of LIVE_SECURITY_PRESERVE_KEYS) {
+    if (key in current) {
+      mergedRestore[key] = current[key];
+    } else {
+      delete mergedRestore[key];
+    }
+  }
+  const saved = saveMasterState(mergedRestore, { trustedAdmin: true });
   broadcastSyncUpdate({
     versionHash: saved.versionHash || "",
     updatedAt: saved.updatedAt,
@@ -442,17 +458,27 @@ export function restoreSnapshotPartial(
   }
 
   const existingLogs = Array.isArray(nextState.auditLogs) ? nextState.auditLogs : [];
-  const saved = saveMasterState({
-    ...nextState,
-    auditLogs: [
-      {
-        user: "Jamal Asiri (32726) [ADMIN]",
-        action: `استعادة جزئية من نقطة "${snap.label}" للأقسام: ${restoredSections.join(" · ")}`,
-        time: new Date().toLocaleString("en-GB"),
-      },
-      ...existingLogs.slice(0, 299),
-    ],
-  });
+  for (const key of LIVE_SECURITY_PRESERVE_KEYS) {
+    if (key in current) {
+      nextState[key] = current[key];
+    } else {
+      delete nextState[key];
+    }
+  }
+  const saved = saveMasterState(
+    {
+      ...nextState,
+      auditLogs: [
+        {
+          user: "Jamal Asiri (32726) [ADMIN]",
+          action: `استعادة جزئية من نقطة "${snap.label}" للأقسام: ${restoredSections.join(" · ")}`,
+          time: new Date().toLocaleString("en-GB"),
+        },
+        ...existingLogs.slice(0, 299),
+      ],
+    },
+    { trustedAdmin: true }
+  );
   broadcastSyncUpdate({
     versionHash: saved.versionHash || "",
     updatedAt: saved.updatedAt,

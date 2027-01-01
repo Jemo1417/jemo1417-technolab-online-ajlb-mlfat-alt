@@ -312,3 +312,22 @@ test("Lot-to-Lot draft helpers enforce 30s interval, ignore blank forms, and per
   assert.equal(parseLotDraft("{broken-json"), null);
 });
 
+test("evaluateLotSampleRow does not falsely mark prev=0, next!=0 as PASS", () => {
+  const res = evaluateLotSampleRow(
+    { previous: "0", newVal: "50" },
+    { testType: "quant", allowedPct: 10, allowedAbs: 2 },
+    1
+  );
+  assert.equal(res.isComplete, true);
+  assert.equal(res.diffPercent, null);
+  assert.equal(res.accepted, false);
+
+  const zeroBoth = evaluateLotSampleRow(
+    { previous: "0", newVal: "0" },
+    { testType: "quant", allowedPct: 10, allowedAbs: null },
+    1
+  );
+  assert.equal(zeroBoth.diffPercent, 0);
+  assert.equal(zeroBoth.accepted, true);
+});
+

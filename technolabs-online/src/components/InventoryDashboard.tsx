@@ -52,6 +52,7 @@ export interface ReagentItem {
   minThreshold: number;
   expiryDate: string;
   unit: string;
+  packSize?: number;
 }
 
 const INITIAL_REAGENTS: ReagentItem[] = [
@@ -136,6 +137,7 @@ export function InventoryDashboard() {
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== "undefined" ? navigator.onLine : true));
   const [isSyncing, setIsSyncing] = useState(false);
+  const isSyncingRef = React.useRef(false);
 
   const [localConsumptionEvents, setLocalConsumptionEvents] = useState<ConsumptionEvent[]>(() => {
     try {
@@ -201,13 +203,13 @@ export function InventoryDashboard() {
   };
 
   const flushSyncQueue = async () => {
-    if (!navigator.onLine || isSyncing) return;
+    if (!navigator.onLine || isSyncingRef.current) return;
+    isSyncingRef.current = true;
     setIsSyncing(true);
     try {
       const items = await getQueuedAdjustments();
       if (!items.length) {
         setPendingSyncCount(0);
-        setIsSyncing(false);
         return;
       }
       const res = await fetch("/api/inventory/sync-queue", {
@@ -224,6 +226,7 @@ export function InventoryDashboard() {
     } catch {
       // Keep queued if network fails
     } finally {
+      isSyncingRef.current = false;
       setIsSyncing(false);
     }
   };
@@ -301,6 +304,7 @@ export function InventoryDashboard() {
                 minThreshold: Number.isFinite(Number(it.minThreshold)) ? Number(it.minThreshold) : 2,
                 expiryDate: String(it.expiry || it.expiryDate || ""),
                 unit: String(it.unit || "Cartridges"),
+                packSize: pack,
               };
             });
           if (mapped.length > 0) setReagents(mapped);
@@ -416,13 +420,15 @@ export function InventoryDashboard() {
     if (navigator.onLine) {
       try {
         if (readStoredAuthSnapshot().authenticated) {
+          const packSize = Math.max(1, Number(targetReagent?.packSize || 1));
           const v2Res = await fetch(`/api/v2/inventory/${encodeURIComponent(id)}`, {
             method: "PATCH",
             credentials: "include",
             headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({
               quantity: nextQty,
-              lab_carts: nextQty,
+              lab_boxes: Math.floor(nextQty / packSize),
+              lab_carts: nextQty % packSize,
               ...(v2InventoryVersion !== null ? { expectedVersion: v2InventoryVersion } : {}),
             }),
           });
@@ -529,6 +535,8 @@ export function InventoryDashboard() {
   
   const today = new Date();
   const thirtyDaysLater = new Date();
+  today.setHours(0, 0, 0, 0);
+  thirtyDaysLater.setHours(0, 0, 0, 0);
   thirtyDaysLater.setDate(today.getDate() + 30);
 
   const expiringSoonCount = reagents.filter((i) => {

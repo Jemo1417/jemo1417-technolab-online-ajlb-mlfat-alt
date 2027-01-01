@@ -191,6 +191,18 @@ export interface MergeStateOptions {
   trustedAdmin?: boolean;
 }
 
+const INTERNAL_SECURITY_KEYS = [
+  "_oauthLinks",
+  "_deviceSessions",
+  "_tokenVersions",
+  "_syncChanges",
+  "_stateVersion",
+  "_trustedGoogleDevices",
+  "_visitLogs",
+  "_staff2fa",
+  "_pendingOtps",
+] as const;
+
 export function mergeProtectedStateFields(
   currentMasterState: Record<string, unknown> | null,
   payload: Record<string, unknown>,
@@ -226,9 +238,21 @@ export function mergeProtectedStateFields(
       delete mergedPasswords[resetEmpId];
     }
     cleanPayload.staffPasswords = mergedPasswords;
+    for (const secKey of INTERNAL_SECURITY_KEYS) {
+      if (!(secKey in cleanPayload) && currentMasterState && secKey in currentMasterState) {
+        cleanPayload[secKey] = currentMasterState[secKey];
+      }
+    }
   } else {
-    // Non-admin syncs can NEVER modify passwords, roles, governance, or system controls.
+    // Non-admin syncs can NEVER modify passwords, roles, governance, internal security state, or system controls.
     cleanPayload.staffPasswords = { ...existingPasswords };
+    for (const secKey of INTERNAL_SECURITY_KEYS) {
+      if (currentMasterState && secKey in currentMasterState) {
+        cleanPayload[secKey] = currentMasterState[secKey];
+      } else {
+        delete cleanPayload[secKey];
+      }
+    }
     if (currentMasterState?.accessGovernance) {
       cleanPayload.accessGovernance = currentMasterState.accessGovernance;
     } else {
@@ -241,6 +265,8 @@ export function mergeProtectedStateFields(
     }
     if (Array.isArray(currentMasterState?.staff)) {
       cleanPayload.staff = currentMasterState.staff;
+    } else {
+      delete cleanPayload.staff;
     }
     if (Array.isArray(currentMasterState?.deletedArchive)) {
       cleanPayload.deletedArchive = currentMasterState.deletedArchive;
@@ -252,6 +278,8 @@ export function mergeProtectedStateFields(
     cleanPayload.waLabPhone = currentMasterState?.waLabPhone || "966543296054";
     if (currentMasterState?.waTargetPhone) {
       cleanPayload.waTargetPhone = currentMasterState.waTargetPhone;
+    } else {
+      delete cleanPayload.waTargetPhone;
     }
     return cleanPayload;
   }

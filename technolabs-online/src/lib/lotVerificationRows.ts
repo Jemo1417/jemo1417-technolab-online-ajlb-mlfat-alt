@@ -88,14 +88,14 @@ export function evaluateLotSampleRow(
 
   const diffUnits = next - prev;
   const absUnits = Math.abs(diffUnits);
-  const diffPercent = prev !== 0 ? ((next - prev) / prev) * 100 : 0;
-  const absPercent = Math.abs(diffPercent);
+  const diffPercent = prev !== 0 ? ((next - prev) / prev) * 100 : next === 0 ? 0 : null;
+  const absPercent = diffPercent !== null ? Math.abs(diffPercent) : null;
 
   let accepted = false;
   if (rule.testType === "qual") {
     accepted = prev === next;
   } else {
-    const passPct = rule.allowedPct !== null ? absPercent <= rule.allowedPct : false;
+    const passPct = rule.allowedPct !== null && absPercent !== null ? absPercent <= rule.allowedPct : false;
     const passAbs = rule.allowedAbs !== null ? absUnits <= rule.allowedAbs : false;
     accepted = passPct || passAbs;
   }
@@ -115,14 +115,17 @@ export function evaluateAverageAcceptance(
   rule: LotEvaluationRule,
   failedCount = 0
 ): boolean | null {
-  if (avgDiffPercent === null || avgDiffUnits === null) {
+  if (avgDiffUnits === null) {
     return null;
   }
   if (rule.testType === "qual") {
     return failedCount === 0;
   }
+  if (avgDiffPercent === null && rule.allowedAbs === null) {
+    return false;
+  }
   const passPct =
-    rule.allowedPct !== null ? Math.abs(avgDiffPercent) <= rule.allowedPct : false;
+    rule.allowedPct !== null && avgDiffPercent !== null ? Math.abs(avgDiffPercent) <= rule.allowedPct : false;
   const passAbs =
     rule.allowedAbs !== null ? Math.abs(avgDiffUnits) <= rule.allowedAbs : false;
   return passPct || passAbs;
@@ -136,20 +139,24 @@ export function evaluateLotBatch(
   let sumNew = 0;
   let sumUnits = 0;
   let sumPercent = 0;
+  let percentCount = 0;
   let evaluatedCount = 0;
   let passedCount = 0;
   let failedCount = 0;
 
   const evaluatedRows = rows.map((row, idx) => {
     const result = evaluateLotSampleRow(row, rule, idx + 1);
-    if (result.isComplete && result.diffUnits !== null && result.diffPercent !== null) {
+    if (result.isComplete && result.diffUnits !== null) {
       const prev = parseFiniteNumeric(row.previous);
       const next = parseFiniteNumeric(row.newVal);
       evaluatedCount++;
       if (prev !== null) sumPrev += prev;
       if (next !== null) sumNew += next;
       sumUnits += result.diffUnits;
-      sumPercent += result.diffPercent;
+      if (result.diffPercent !== null) {
+        sumPercent += result.diffPercent;
+        percentCount++;
+      }
       if (result.accepted) {
         passedCount++;
       } else {
@@ -162,7 +169,7 @@ export function evaluateLotBatch(
   const avgPrevious = evaluatedCount > 0 ? sumPrev / evaluatedCount : null;
   const avgNew = evaluatedCount > 0 ? sumNew / evaluatedCount : null;
   const avgDiffUnits = evaluatedCount > 0 ? sumUnits / evaluatedCount : null;
-  const avgDiffPercent = evaluatedCount > 0 ? sumPercent / evaluatedCount : null;
+  const avgDiffPercent = percentCount > 0 ? sumPercent / percentCount : null;
   const averageAccepted = evaluateAverageAcceptance(
     avgDiffPercent,
     avgDiffUnits,

@@ -195,3 +195,13 @@ test("parseGs1Barcode extracts Abbott Alinity LOT with extra AIs (11, 240, 30, 9
   assert.equal(cleanLotNumber("2027-12-31"), "");
 });
 
+test("gs1Barcode rejects plain barcodes starting with 10 and invalid calendar dates", () => {
+  const plain = parseGs1Barcode("1023456789012");
+  assert.equal(plain.isGs1, false);
+  assert.equal(plain.lot, "");
+
+  assert.equal(normalizeIsoDate("2026-99-99"), "");
+  assert.equal(normalizeIsoDate("2026-02-31"), "");
+  assert.equal(normalizeIsoDate("2028-02-29"), "2028-02-29");
+});
+

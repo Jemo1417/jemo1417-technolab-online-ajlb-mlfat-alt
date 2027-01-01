@@ -125,21 +125,23 @@ export function buildMultipartPdfEmailMime(params: MultipartPdfEmailParams): {
     throw new Error("PDF attachment bytes cannot be empty.");
   }
 
-  const boundary =
-    params.boundary || `technolabs_pdf_boundary_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const stripCrlf = (v: string) => String(v || "").replace(/[\r\n]+/g, " ").trim();
+  const boundary = stripCrlf(
+    params.boundary || `technolabs_pdf_boundary_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  );
   const safeFilename = sanitizeAttachmentFilename(params.attachmentFilename);
   const encodedFilenameHeader = encodeMimeHeaderUtf8(safeFilename);
   const encodedBody = wrapBase64Lines(utf8ToBase64(params.bodyText || ""));
   const encodedPdf = wrapBase64Lines(uint8ArrayToBase64(params.pdfBytes));
 
   const headers: string[] = [
-    `To: ${params.to.join(", ")}`,
+    `To: ${params.to.map(stripCrlf).filter(Boolean).join(", ")}`,
   ];
   if (params.cc && params.cc.length > 0) {
-    headers.push(`Cc: ${params.cc.join(", ")}`);
+    headers.push(`Cc: ${params.cc.map(stripCrlf).filter(Boolean).join(", ")}`);
   }
   if (params.fromEmail) {
-    headers.push(`From: ${params.fromEmail}`);
+    headers.push(`From: ${stripCrlf(params.fromEmail)}`);
   }
   headers.push(
     `Subject: ${encodeMimeHeaderUtf8(params.subject || "التقرير الإداري المجمع — TechnoLabs")}`,
