@@ -230,3 +230,31 @@ test("sanitizeMasterStateForClient and stripAdminOnlyPatchKeys protect v4.1 secu
     assert.equal(key in stripped, false);
   }
 });
+
+test("updateVisitEntry reactivates a visit when pinged again after pagehide ended=true", () => {
+  const t0 = Date.parse("2026-06-01T10:00:00.000Z");
+  const created = createVisitEntry([], {
+    visitId: "vst_reactivate_1",
+    googleEmail: "sara@gmail.com",
+    googleName: "Sara",
+    empId: "44002",
+    authMethod: "google_gate",
+    nowMs: t0,
+  });
+  const ended = updateVisitEntry(created.nextVisits, {
+    visitId: "vst_reactivate_1",
+    nowMs: t0 + 120_000,
+    ended: true,
+  });
+  assert.equal(ended.updated?.active, false);
+  assert.ok(ended.updated?.endedAt);
+
+  const resumed = updateVisitEntry(ended.nextVisits, {
+    visitId: "vst_reactivate_1",
+    nowMs: t0 + 180_000,
+    ended: false,
+  });
+  assert.equal(resumed.updated?.active, true);
+  assert.equal(resumed.updated?.endedAt, undefined);
+  assert.equal(resumed.updated?.durationSeconds, 180);
+});

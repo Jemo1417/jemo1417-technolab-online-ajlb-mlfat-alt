@@ -2,6 +2,7 @@ import {
   buildCorsHeaders,
   jsonResponse,
   readMasterStateEdge,
+  resolveAdminDisplayNameEdge,
   resolveEffectiveAccessEdge,
   verifySessionEdge,
   type EdgeEnv,
@@ -13,10 +14,11 @@ export const onRequestOptions = async (context: { request: Request }) =>
 export const onRequestGet = async (context: { request: Request; env: EdgeEnv }) => {
   const { request, env } = context;
   const master = await readMasterStateEdge(env);
+  const adminDisplayName = resolveAdminDisplayNameEdge(master);
   const session = await verifySessionEdge(env, request);
 
   if (!session.valid || !session.empId) {
-    const guestEffective = resolveEffectiveAccessEdge(master.accessGovernance, null);
+    const guestEffective = resolveEffectiveAccessEdge(master.accessGovernance, null, adminDisplayName);
     return jsonResponse({ success: true, effective: guestEffective }, 200, request);
   }
 
@@ -28,10 +30,14 @@ export const onRequestGet = async (context: { request: Request; env: EdgeEnv }) 
     if (matched?.role) resolvedRole = String(matched.role);
   }
 
-  const effective = resolveEffectiveAccessEdge(master.accessGovernance, {
-    emp_id: session.empId,
-    role: resolvedRole,
-  });
+  const effective = resolveEffectiveAccessEdge(
+    master.accessGovernance,
+    {
+      emp_id: session.empId,
+      role: resolvedRole,
+    },
+    adminDisplayName
+  );
 
   return jsonResponse({ success: true, effective }, 200, request);
 };

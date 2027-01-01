@@ -37,8 +37,14 @@
       for (var i = 0; i < keys.length; i++) headers[keys[i]] = extra[keys[i]];
     }
     try {
-      var st = sessionStorage.getItem("technolab_session_token_v1") || "";
-      var at = sessionStorage.getItem("technolab_admin_token_v1") || "";
+      var st =
+        sessionStorage.getItem("technolab_session_token_v1") ||
+        localStorage.getItem("technolab_session_token_v1") ||
+        "";
+      var at =
+        sessionStorage.getItem("technolab_admin_token_v1") ||
+        localStorage.getItem("technolab_admin_token_v1") ||
+        "";
       if (st && !headers["x-session-token"] && !headers["X-Session-Token"]) {
         headers["x-session-token"] = st;
       }
@@ -115,6 +121,7 @@
 
       try {
         var authInit = init ? Object.assign({}, init) : {};
+        if (!authInit.credentials) authInit.credentials = "include";
         authInit.headers = readAuthHeaders(init && init.headers ? init.headers : {});
         var res = await nativeFetch(targetUrl, authInit);
         if (res.ok && isStateSync && readQueue().length > 0) {
@@ -136,6 +143,12 @@
         }
         throw err;
       }
+    }
+    if (url.indexOf("/api/") === 0 || (url.indexOf(window.location.origin + "/api/") === 0)) {
+      var apiInit = init ? Object.assign({}, init) : {};
+      if (!apiInit.credentials) apiInit.credentials = "include";
+      apiInit.headers = readAuthHeaders(init && init.headers ? init.headers : {});
+      return nativeFetch(input, apiInit);
     }
     return nativeFetch(input, init);
   };

@@ -1125,7 +1125,7 @@
               <span>مركز إشعارات وتنبيهات الواتساب الآلية والمباشرة (WhatsApp Dispatch Center)</span>
             </h2>
             <p class="text-xs text-slate-500 font-semibold">
-              توثيق وإرسال إشعارات الجودة والمخزون والحرارة والطوارئ إلى جوال المسؤول أ. جمال مع دعم بوابة CallMeBot / Cloud API والإرسال المباشر بضغطة زر.
+              توثيق وإرسال إشعارات الجودة والمخزون والحرارة والطوارئ إلى جوال المسؤول <span id="tlWaAdminNameLabel">أ. جمال</span> مع دعم بوابة CallMeBot / Cloud API والإرسال المباشر بضغطة زر.
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -3888,7 +3888,7 @@
       <span class="px-3 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-black">
         الإصدار المعتمد V10.0 Pro (الذكاء الحقيقي Gemini + لوحة القيادة + PWA دون إنترنت + الاعتماد PDF)
       </span>
-      <span class="text-slate-400 font-normal text-[10px] opacity-25 select-none">
+      <span id="tlFooterOwnerName" class="text-slate-400 font-normal text-[10px] opacity-25 select-none">
         Done by Jamal Asiri
       </span>
     </div>
@@ -12250,7 +12250,7 @@
         summary:
           latest?.summary ||
           "تقرير شامل معتمد يغطي المخزون، الأجهزة وصيانة السبت، مؤشرات الجودة KPIs و CAPA، والامتثال لمعايير CBAHI / CAP.",
-        issuedBy: latest?.issuedBy || "Jamal Asiri (32726) - Admin",
+        issuedBy: latest?.issuedBy || `${getAdminDisplayName()} (32726) - Admin`,
         date: latest?.date || new Date().toLocaleDateString("en-GB"),
         hospitalName: "مستشفى الحياة الوطني — أبها · نظام TechnoLabs Pro",
         metrics: {
@@ -14274,11 +14274,12 @@
     async function shareQuickWhatsApp() {
       const low = state.inventory.filter(i => getLabTotal(i) <= 1).length;
       const actor = state.activeUser?.emp_id ? `${state.activeUser.name} (${state.activeUser.emp_id})` : "زائر / النظام";
+      const supportName = getAdminDisplayName();
       const body =
         `👤 المستخدم: ${actor}\n` +
         `🧪 إجمالي الأصناف: ${state.inventory.length}\n` +
         `⚠️ نواقص (<= 1 كارتلج): ${low}\n` +
-        `🌐 Technolabs.online | Done by Jamal Asiri`;
+        `🌐 Technolabs.online | ${supportName}`;
       const title = "تقرير TechnoLab الفوري — مستشفى الحياة أبها";
       const dispatchRes = await triggerWhatsAppAlert("INVENTORY", title, body);
       openQuickWhatsAppModal(title, `📊 *${title}*\n\n${body}`, dispatchRes);
@@ -18307,7 +18308,7 @@ const BASE_CAP_TEA_MASTER_DB = [
         alert(`📊 التقرير التحليلي الشامل لمؤشرات الأداء (AI KPI Executive Summary):\n\n${data.reply || 'جميع المؤشرات محققة للأهداف القياسية.'}`);
       } catch (e) {
         hideAIToast();
-        alert(`📊 الملخص التنفيذي لمؤشرات الأداء (AI KPI Summary):\n• إجمالي المؤشرات المراقبة: ${kpis.length} مؤشراً قياسياً.\n• نسبة الالتزام بمعايير CBAHI و CAP: ممتازة.\n• تم اعتماد التقرير بتوقيع: Jamal Asiri (Admin 👑).`);
+        alert(`📊 الملخص التنفيذي لمؤشرات الأداء (AI KPI Summary):\n• إجمالي المؤشرات المراقبة: ${kpis.length} مؤشراً قياسياً.\n• نسبة الالتزام بمعايير CBAHI و CAP: ممتازة.\n• تم اعتماد التقرير بتوقيع: ${getAdminDisplayName()} (Admin 👑).`);
       }
     }
 
@@ -19260,7 +19261,29 @@ const BASE_CAP_TEA_MASTER_DB = [
       }
     }
 
+    function getAdminDisplayName() {
+      const fromGov = window.__effectiveGovernance && typeof window.__effectiveGovernance.adminDisplayName === "string"
+        ? window.__effectiveGovernance.adminDisplayName.trim()
+        : "";
+      if (fromGov) return fromGov;
+      const fromControls = state.adminControls && typeof state.adminControls.adminDisplayName === "string"
+        ? state.adminControls.adminDisplayName.trim()
+        : "";
+      if (fromControls) return fromControls;
+      const fromTop = typeof state.adminDisplayName === "string" ? state.adminDisplayName.trim() : "";
+      return fromTop || "Jamal Asiri";
+    }
+
+    function applyAdminDisplayNameToUI() {
+      const publicName = getAdminDisplayName();
+      const footerEl = document.getElementById("tlFooterOwnerName");
+      if (footerEl) footerEl.textContent = `Done by ${publicName}`;
+      const waLabel = document.getElementById("tlWaAdminNameLabel");
+      if (waLabel) waLabel.textContent = publicName;
+    }
+
     function applyGovernanceToLabUI() {
+      applyAdminDisplayNameToUI();
       const isAdmin = isJamalAdminUser();
       const eff = window.__effectiveGovernance;
       const allLabTabs = [
@@ -19753,6 +19776,29 @@ const BASE_CAP_TEA_MASTER_DB = [
       }
       window.location.href = "/?oauth=" + encodeURIComponent(targetProvider);
     }
+
+    // Standalone direct-URL guard: ensure first-time visitors complete the mandatory Google Gate on "/"
+    (async function enforceStandaloneGoogleGate() {
+      if (window.parent && window.parent !== window) return;
+      try {
+        let gateToken = "";
+        try {
+          const parsed = JSON.parse(localStorage.getItem("technolab_google_gate_v1") || "{}");
+          gateToken = String(parsed?.gateToken || "");
+        } catch {}
+        const res = await fetch("/api/auth/gate/status", {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+          headers: gateToken ? { "x-google-gate-token": gateToken } : {}
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (data && data.allowed === false) {
+          window.location.replace("/");
+        }
+      } catch {}
+    })();
 
     // Standalone auto-restore persistent session via /api/auth/refresh cookie/token
     (async function autoRestorePersistentSession() {

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { verifyPasswordHash } from "./authSecurity.ts";
 
 export const DEFAULT_ADMIN_EMP_ID = "32726";
+export const DEFAULT_ADMIN_DISPLAY_NAME = "Jamal Asiri";
 export const DEFAULT_ADMIN_PHONE = "0505610803";
 export const DEFAULT_LAB_PHONE = "0543296054";
 
@@ -71,6 +72,7 @@ export interface SnapshotSummary {
 }
 
 export interface AdminSystemControls {
+  adminDisplayName: string;
   adminPhone: string;
   labPhone: string;
   waRoutingMode: "admin" | "lab" | "both";
@@ -122,6 +124,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<StaffRole, string[]> = {
 };
 
 export const DEFAULT_ADMIN_CONTROLS: AdminSystemControls = {
+  adminDisplayName: DEFAULT_ADMIN_DISPLAY_NAME,
   adminPhone: DEFAULT_ADMIN_PHONE,
   labPhone: DEFAULT_LAB_PHONE,
   waRoutingMode: "both",
@@ -365,7 +368,10 @@ export function normalizeAdminControls(raw: unknown): AdminSystemControls {
   const src = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const routing = String(src.waRoutingMode || "both").trim();
   const tone = String(src.globalAnnouncementTone || "info").trim();
+  const rawDisplayName =
+    typeof src.adminDisplayName === "string" ? src.adminDisplayName.trim().slice(0, 80) : "";
   return {
+    adminDisplayName: rawDisplayName || DEFAULT_ADMIN_DISPLAY_NAME,
     adminPhone: normalizeSaudiMobile(src.adminPhone, DEFAULT_ADMIN_PHONE),
     labPhone: normalizeSaudiMobile(src.labPhone, DEFAULT_LAB_PHONE),
     waRoutingMode: routing === "admin" || routing === "lab" || routing === "both" ? routing : "both",

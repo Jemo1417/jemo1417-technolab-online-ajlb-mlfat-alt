@@ -14,7 +14,9 @@ import {
   parseEdgeCookies,
   readMasterStateEdge,
   recordEdgeLoginFailure,
+  resolveAdminDisplayNameEdge,
   resolveEffectiveAccessEdge,
+  resolveOwnerEmailListEdge,
   resolveTrustedGoogleDeviceEdge,
   revokeEdgeDeviceSessions,
   rotateEdgeDeviceSession,
@@ -897,23 +899,70 @@ export async function handleEdgeAuthRequest(
     );
   }
 
-  // 5. Current Session Check
+  // 5. Current Session Check (returns fresh tokens + user profile so reloads never drop adminToken)
   if (route === "me" && method === "GET") {
     const sess = await verifySessionEdge(env, request);
-    if (!sess.valid) {
+    if (!sess.valid || !sess.empId) {
       return jsonResponse({ success: false, authenticated: false }, 401, request);
     }
-    return jsonResponse(
-      {
-        success: true,
-        authenticated: true,
-        emp_id: sess.empId,
-        role: sess.role,
-        isAdmin: sess.isAdmin,
-      },
-      200,
-      request
-    );
+    const master = await readMasterStateEdge(env);
+    const staffList = Array.isArray(master.staff)
+      ? (master.staff as Array<Record<string, unknown>>)
+      : [];
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === sess.empId);
+    const isAdmin = Boolean(sess.isAdmin || sess.empId === DEFAULT_ADMIN_EMP_ID);
+    const role = isAdmin ? "admin" : String(matched?.role || sess.role || "staff");
+    const adminDisplayName = resolveAdminDisplayNameEdge(master);
+    const userName = isAdmin
+      ? adminDisplayName
+      : String(matched?.name || sess.empId);
+    try {
+      const token = await signUserSessionEdge(env, sess.empId, role);
+      const adminToken = isAdmin ? await signAdminTokenEdge(env, DEFAULT_ADMIN_EMP_ID) : undefined;
+      const cookies = buildSessionCookieList(request, { sessionToken: token, adminToken });
+      return attachSetCookies(
+        jsonResponse(
+          {
+            success: true,
+            authenticated: true,
+            emp_id: sess.empId,
+            role,
+            isAdmin,
+            token,
+            ...(adminToken ? { adminToken } : {}),
+            user: {
+              emp_id: sess.empId,
+              name: userName,
+              role,
+              section: String(matched?.section || (isAdmin ? "QUALITY" : "")),
+              permissions: Array.isArray(matched?.permissions) ? matched.permissions : [],
+            },
+          },
+          200,
+          request
+        ),
+        cookies
+      );
+    } catch {
+      return jsonResponse(
+        {
+          success: true,
+          authenticated: true,
+          emp_id: sess.empId,
+          role,
+          isAdmin,
+          user: {
+            emp_id: sess.empId,
+            name: userName,
+            role,
+            section: String(matched?.section || (isAdmin ? "QUALITY" : "")),
+            permissions: Array.isArray(matched?.permissions) ? matched.permissions : [],
+          },
+        },
+        200,
+        request
+      );
+    }
   }
 
   // 6. Saved Mobile/Desktop Devices & Linked OAuth Providers
@@ -1102,13 +1151,17 @@ export async function handleEdgeAuthRequest(
     }
 
     const master = await readMasterStateEdge(env);
+    const adminDisplayName = resolveAdminDisplayNameEdge(master);
     const gateToken = generateOpaqueGateToken();
     const tokenHash = await computeSha256Hex(gateToken);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const deviceId = String(body.deviceId || "").trim().slice(0, 80);
     const deviceName = String(body.deviceName || "متصفح ويب").trim().slice(0, 80);
-    const isOwnerAdmin = Boolean(identity.emailVerified && identity.email === defaultOwnerEmail);
+    const ownerEmails = resolveOwnerEmailListEdge(env, master);
+    const isOwnerAdmin = Boolean(
+      identity.emailVerified && ownerEmails.includes(String(identity.email).trim().toLowerCase())
+    );
     const matchedByEmail = findStaffByIdentifier(master, identity.email);
     const matchedEmpId = isOwnerAdmin ? DEFAULT_ADMIN_EMP_ID : matchedByEmail?.empId || "";
 
@@ -1144,7 +1197,7 @@ export async function handleEdgeAuthRequest(
       googleEmail: identity.email,
       googleName: identity.name || identity.email,
       empId: matchedEmpId,
-      empName: String(matchedByEmail?.member?.name || (isOwnerAdmin ? "Jamal Asiri" : "")),
+      empName: String(matchedByEmail?.member?.name || (isOwnerAdmin ? adminDisplayName : "")),
       deviceId,
       deviceName,
       userAgent,
@@ -1152,11 +1205,53 @@ export async function handleEdgeAuthRequest(
       nowMs,
     });
 
-    await writeMasterStateEdge(env, {
+    let nextState: Record<string, unknown> = {
       ...master,
       _trustedGoogleDevices: nextDevices,
       _visitLogs: createdVisit.nextVisits,
-    });
+    };
+    const cookies: string[] = [buildGoogleGateCookie(request, gateToken)];
+    let adminSessionExtras: Record<string, unknown> = {};
+
+    if (isOwnerAdmin) {
+      const issued = await issueEdgeDeviceSession(master._deviceSessions, {
+        empId: DEFAULT_ADMIN_EMP_ID,
+        role: "admin",
+        provider: "google",
+        deviceId,
+        deviceName,
+        userAgent,
+      });
+      nextState = { ...nextState, _deviceSessions: issued.nextSessions };
+      try {
+        const token = await signUserSessionEdge(env, DEFAULT_ADMIN_EMP_ID, "admin");
+        const adminToken = await signAdminTokenEdge(env, DEFAULT_ADMIN_EMP_ID);
+        cookies.push(
+          ...buildSessionCookieList(request, {
+            sessionToken: token,
+            adminToken,
+            refreshToken: issued.refreshToken,
+          })
+        );
+        adminSessionExtras = {
+          token,
+          adminToken,
+          refreshToken: issued.refreshToken,
+          emp_id: DEFAULT_ADMIN_EMP_ID,
+          user: {
+            emp_id: DEFAULT_ADMIN_EMP_ID,
+            name: adminDisplayName,
+            role: "admin",
+            section: "QUALITY",
+            permissions: [],
+          },
+        };
+      } catch {
+        // Fallback: gate still passes if signing secret is unconfigured
+      }
+    }
+
+    await writeMasterStateEdge(env, nextState);
     await persistTrustedDeviceD1(gateRecord);
     await persistVisitD1(createdVisit.visit);
     await clearEdgeLoginFailures(env, rateKey);
@@ -1173,12 +1268,14 @@ export async function handleEdgeAuthRequest(
           googleName: gateRecord.googleName,
           googlePicture: gateRecord.googlePicture || "",
           isOwnerAdmin,
+          adminBypass: isOwnerAdmin,
           matchedEmpId,
+          ...adminSessionExtras,
         },
         200,
         request
       ),
-      [buildGoogleGateCookie(request, gateToken)]
+      cookies
     );
   }
 

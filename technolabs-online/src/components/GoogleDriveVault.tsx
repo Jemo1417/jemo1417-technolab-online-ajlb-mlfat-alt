@@ -326,6 +326,7 @@ export const GoogleDriveVault: React.FC<GoogleDriveVaultProps> = ({
           : parsed) as Record<string, unknown>;
         const res = await fetch("/api/admin/restore-json", {
           method: "POST",
+          credentials: "include",
           headers: {
             "Content-Type": "application/json",
             ...(adminToken ? { "x-admin-token": adminToken } : {}),

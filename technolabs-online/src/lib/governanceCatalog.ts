@@ -102,6 +102,7 @@ export interface EffectiveUserAccess {
   broadcast: LiveBroadcastMessage | null;
   broadcastAcknowledged: boolean;
   policyUpdatedAt: string;
+  adminDisplayName?: string;
 }
 
 export interface ActiveSessionInfo {
@@ -228,13 +229,193 @@ const MUTATING_SET = new Set<FeatureFlagKey>(
   FEATURE_FLAGS_CATALOG.filter((f) => f.mutating).map((f) => f.key)
 );
 
+const EDITABLE_ROLES: readonly EditableRoleKey[] = [
+  "director",
+  "supervisor",
+  "head_section",
+  "staff",
+];
+
+export const DEFAULT_ADMIN_DISPLAY_NAME = "Jamal Asiri";
+
+export function createDefaultGovernanceConfigClient(): AccessGovernanceConfig {
+  const workspaces = {} as Record<TopWorkspaceKey, boolean>;
+  for (const ws of TOP_WORKSPACES_CATALOG) workspaces[ws.key] = true;
+
+  const screens = {} as Record<LabScreenKey, ScreenAccessMode>;
+  for (const sc of LAB_SCREENS_CATALOG) {
+    screens[sc.key] = sc.key === "adminReports" || sc.key === "whatsappAlerts" ? "hidden" : "full";
+  }
+
+  const features = {} as Record<FeatureFlagKey, boolean>;
+  for (const ft of FEATURE_FLAGS_CATALOG) features[ft.key] = true;
+
+  const rolePresets = {} as Record<EditableRoleKey, RolePolicyPreset>;
+  for (const role of EDITABLE_ROLES) {
+    rolePresets[role] = {
+      workspaces: { ...workspaces },
+      screens: { ...screens },
+      features: {
+        ...features,
+        delete_records: role === "director" || role === "supervisor",
+        po_workflow: role !== "staff",
+      },
+    };
+  }
+
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    globalPolicy: {
+      maintenanceMode: {
+        enabled: false,
+        message: "النظام في وضع الصيانة المجدولة من قبل إدارة المختبر. يرجى المحاولة بعد قليل.",
+      },
+      globalReadOnly: {
+        enabled: false,
+        reason: "وضع القراءة فقط مفعل مؤقتاً أثناء الجرد والتدقيق.",
+      },
+      idleTimeoutMinutes: 60,
+      workspaces,
+      screens,
+      features,
+    },
+    rolePresets,
+    userOverrides: {},
+    broadcast: null,
+  };
+}
+
+export function normalizeGovernanceConfigClient(raw: unknown): AccessGovernanceConfig {
+  const defaults = createDefaultGovernanceConfigClient();
+  if (!raw || typeof raw !== "object") return defaults;
+  const src = raw as Record<string, unknown>;
+  const gp =
+    src.globalPolicy && typeof src.globalPolicy === "object"
+      ? (src.globalPolicy as Record<string, unknown>)
+      : {};
+  const mm =
+    gp.maintenanceMode && typeof gp.maintenanceMode === "object"
+      ? (gp.maintenanceMode as Record<string, unknown>)
+      : {};
+  const gro =
+    gp.globalReadOnly && typeof gp.globalReadOnly === "object"
+      ? (gp.globalReadOnly as Record<string, unknown>)
+      : {};
+
+  const gpWorkspaces =
+    gp.workspaces && typeof gp.workspaces === "object"
+      ? (gp.workspaces as Record<string, unknown>)
+      : {};
+  const workspaces = { ...defaults.globalPolicy.workspaces };
+  for (const ws of TOP_WORKSPACES_CATALOG) {
+    if (typeof gpWorkspaces[ws.key] === "boolean") {
+      workspaces[ws.key] = gpWorkspaces[ws.key] as boolean;
+    }
+  }
+
+  const gpScreens =
+    gp.screens && typeof gp.screens === "object"
+      ? (gp.screens as Record<string, unknown>)
+      : {};
+  const screens = { ...defaults.globalPolicy.screens };
+  for (const sc of LAB_SCREENS_CATALOG) {
+    const val = gpScreens[sc.key];
+    if (val === "full" || val === "readonly" || val === "hidden") {
+      screens[sc.key] = val;
+    }
+  }
+
+  const gpFeatures =
+    gp.features && typeof gp.features === "object"
+      ? (gp.features as Record<string, unknown>)
+      : {};
+  const features = { ...defaults.globalPolicy.features };
+  for (const ft of FEATURE_FLAGS_CATALOG) {
+    if (typeof gpFeatures[ft.key] === "boolean") {
+      features[ft.key] = gpFeatures[ft.key] as boolean;
+    }
+  }
+
+  const rawPresets =
+    src.rolePresets && typeof src.rolePresets === "object"
+      ? (src.rolePresets as Record<string, unknown>)
+      : {};
+  const rolePresets = { ...defaults.rolePresets };
+  for (const role of EDITABLE_ROLES) {
+    const rp =
+      rawPresets[role] && typeof rawPresets[role] === "object"
+        ? (rawPresets[role] as RolePolicyPreset)
+        : {};
+    rolePresets[role] = {
+      workspaces: { ...(defaults.rolePresets[role]?.workspaces || {}), ...(rp.workspaces && typeof rp.workspaces === "object" ? rp.workspaces : {}) },
+      screens: { ...(defaults.rolePresets[role]?.screens || {}), ...(rp.screens && typeof rp.screens === "object" ? rp.screens : {}) },
+      features: { ...(defaults.rolePresets[role]?.features || {}), ...(rp.features && typeof rp.features === "object" ? rp.features : {}) },
+    };
+  }
+
+  const userOverrides: Record<string, UserPolicyOverride> = {};
+  if (src.userOverrides && typeof src.userOverrides === "object") {
+    for (const [k, v] of Object.entries(src.userOverrides as Record<string, unknown>)) {
+      if (v && typeof v === "object") {
+        userOverrides[k] = v as UserPolicyOverride;
+      }
+    }
+  }
+
+  let broadcast: LiveBroadcastMessage | null = null;
+  if (src.broadcast && typeof src.broadcast === "object") {
+    const bc = src.broadcast as Partial<LiveBroadcastMessage>;
+    if (typeof bc.message === "string" && bc.message.trim()) {
+      broadcast = {
+        id: typeof bc.id === "string" ? bc.id : `bc_${Date.now()}`,
+        message: bc.message.trim(),
+        tone: bc.tone === "warning" || bc.tone === "urgent" ? bc.tone : "info",
+        requireAck: Boolean(bc.requireAck),
+        createdAt: typeof bc.createdAt === "string" ? bc.createdAt : new Date().toLocaleString("en-GB"),
+        createdBy: typeof bc.createdBy === "string" ? bc.createdBy : DEFAULT_ADMIN_DISPLAY_NAME,
+        acknowledgedBy: Array.isArray(bc.acknowledgedBy) ? bc.acknowledgedBy : [],
+      };
+    }
+  }
+
+  return {
+    version: Number(src.version || 1),
+    updatedAt: typeof src.updatedAt === "string" ? src.updatedAt : new Date().toISOString(),
+    globalPolicy: {
+      maintenanceMode: {
+        enabled: Boolean(mm.enabled),
+        message:
+          typeof mm.message === "string" && mm.message.trim()
+            ? mm.message.trim()
+            : defaults.globalPolicy.maintenanceMode.message,
+      },
+      globalReadOnly: {
+        enabled: Boolean(gro.enabled),
+        reason:
+          typeof gro.reason === "string" && gro.reason.trim()
+            ? gro.reason.trim()
+            : defaults.globalPolicy.globalReadOnly.reason,
+      },
+      idleTimeoutMinutes: Math.max(0, Math.min(480, Math.round(Number(gp.idleTimeoutMinutes ?? 60)))),
+      workspaces,
+      screens,
+      features,
+    },
+    rolePresets,
+    userOverrides,
+    broadcast,
+  };
+}
+
 /**
  * Pure client-side mirror of server resolution used for the Admin's live "Preview As User / Role" simulator.
  */
 export function previewEffectiveAccessClient(
-  config: AccessGovernanceConfig,
+  rawConfig: AccessGovernanceConfig,
   target: { emp_id?: string; role: EditableRoleKey; section?: string }
 ): EffectiveUserAccess {
+  const config = normalizeGovernanceConfigClient(rawConfig);
   const preset = config.rolePresets[target.role] || {};
   const override = target.emp_id ? config.userOverrides[target.emp_id] : undefined;
 
@@ -318,5 +499,6 @@ export function previewEffectiveAccessClient(
     broadcast: config.broadcast,
     broadcastAcknowledged: false,
     policyUpdatedAt: config.updatedAt,
+    adminDisplayName: DEFAULT_ADMIN_DISPLAY_NAME,
   };
 }

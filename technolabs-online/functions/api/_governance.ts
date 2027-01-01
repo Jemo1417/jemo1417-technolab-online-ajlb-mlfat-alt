@@ -26,13 +26,119 @@ export interface EdgeEnv {
   ADMIN_SESSION_SECRET?: string;
   ADMIN_INITIAL_PASSWORD?: string;
   ADMIN_OWNER_EMAIL?: string;
+  ADMIN_RECOVERY_KEY?: string;
   ALLOW_EMP_ID_INITIAL_PASSWORD?: string;
   APPLE_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_ID?: string;
   FIREBASE_PROJECT_ID?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
+  WHATSAPP_PROVIDER?: string;
+  WHATSAPP_TARGET_PHONE?: string;
+  CALLMEBOT_APIKEY?: string;
+  WHATSAPP_API_URL?: string;
+  WHATSAPP_API_TOKEN?: string;
+  WHATSAPP_PHONE_NUMBER_ID?: string;
   ENVIRONMENT?: string;
+}
+
+export const DEFAULT_ADMIN_DISPLAY_NAME = "Jamal Asiri";
+export const DEFAULT_ADMIN_PHONE_EDGE = "0505610803";
+export const DEFAULT_LAB_PHONE_EDGE = "0543296054";
+
+export interface EdgeAdminControls {
+  adminDisplayName: string;
+  adminPhone: string;
+  labPhone: string;
+  waRoutingMode: "admin" | "lab" | "both";
+  maintenanceReadOnly: boolean;
+  lockStaffInventoryEdit: boolean;
+  lockStaffShiftEdit: boolean;
+  enforceStrictCriticalReadBack: boolean;
+  autoWhatsappOnCritical: boolean;
+  autoWhatsappOnColdChain: boolean;
+  autoWhatsappOnLowStock: boolean;
+  globalAnnouncement: string;
+  globalAnnouncementTone: "info" | "warning" | "urgent";
+}
+
+function normalizeSaudiMobileEdge(raw: unknown, fallback: string): string {
+  const arabicMap: Record<string, string> = {
+    "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+    "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
+  };
+  const ascii = String(raw || "").replace(/[٠-٩]/g, (d) => arabicMap[d] || d);
+  let digits = ascii.replace(/[^0-9]/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("96605") && digits.length === 13) digits = "0" + digits.slice(4);
+  else if (digits.startsWith("9665") && digits.length === 12) digits = "0" + digits.slice(3);
+  else if (/^5\d{8}$/.test(digits)) digits = "0" + digits;
+  return /^05\d{8}$/.test(digits) ? digits : fallback;
+}
+
+export function normalizeAdminControlsEdge(raw: unknown): EdgeAdminControls {
+  const src = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const routing = String(src.waRoutingMode || "both").trim();
+  const tone = String(src.globalAnnouncementTone || "info").trim();
+  const rawDisplayName = typeof src.adminDisplayName === "string" ? src.adminDisplayName.trim().slice(0, 80) : "";
+  return {
+    adminDisplayName: rawDisplayName || DEFAULT_ADMIN_DISPLAY_NAME,
+    adminPhone: normalizeSaudiMobileEdge(src.adminPhone, DEFAULT_ADMIN_PHONE_EDGE),
+    labPhone: normalizeSaudiMobileEdge(src.labPhone, DEFAULT_LAB_PHONE_EDGE),
+    waRoutingMode: routing === "admin" || routing === "lab" || routing === "both" ? routing : "both",
+    maintenanceReadOnly: Boolean(src.maintenanceReadOnly),
+    lockStaffInventoryEdit: Boolean(src.lockStaffInventoryEdit),
+    lockStaffShiftEdit: Boolean(src.lockStaffShiftEdit),
+    enforceStrictCriticalReadBack:
+      src.enforceStrictCriticalReadBack === undefined ? true : Boolean(src.enforceStrictCriticalReadBack),
+    autoWhatsappOnCritical:
+      src.autoWhatsappOnCritical === undefined ? true : Boolean(src.autoWhatsappOnCritical),
+    autoWhatsappOnColdChain:
+      src.autoWhatsappOnColdChain === undefined ? true : Boolean(src.autoWhatsappOnColdChain),
+    autoWhatsappOnLowStock:
+      src.autoWhatsappOnLowStock === undefined ? true : Boolean(src.autoWhatsappOnLowStock),
+    globalAnnouncement: typeof src.globalAnnouncement === "string" ? src.globalAnnouncement.trim().slice(0, 320) : "",
+    globalAnnouncementTone: tone === "warning" || tone === "urgent" ? tone : "info",
+  };
+}
+
+export function resolveAdminDisplayNameEdge(master: Record<string, unknown>): string {
+  const controls =
+    master.adminControls && typeof master.adminControls === "object"
+      ? (master.adminControls as Record<string, unknown>)
+      : {};
+  const fromControls = typeof controls.adminDisplayName === "string" ? controls.adminDisplayName.trim() : "";
+  if (fromControls) return fromControls.slice(0, 80);
+  const fromTop = typeof master.adminDisplayName === "string" ? master.adminDisplayName.trim() : "";
+  if (fromTop) return fromTop.slice(0, 80);
+  return DEFAULT_ADMIN_DISPLAY_NAME;
+}
+
+export function resolveOwnerEmailListEdge(env: EdgeEnv, master?: Record<string, unknown>): string[] {
+  const out = new Set<string>();
+  const rawEnv = String(env.ADMIN_OWNER_EMAIL || "").trim();
+  for (const part of rawEnv.split(",")) {
+    const clean = part.trim().toLowerCase();
+    if (clean && clean.includes("@")) out.add(clean);
+  }
+  out.add("alalkmy777@gmail.com");
+  if (master) {
+    const staff = Array.isArray(master.staff) ? (master.staff as Array<Record<string, unknown>>) : [];
+    const adminRec = staff.find((s) => String(s?.emp_id || "").trim() === DEFAULT_ADMIN_EMP_ID);
+    const adminEmail = String(adminRec?.email || "").trim().toLowerCase();
+    if (adminEmail && adminEmail !== "-" && adminEmail.includes("@")) out.add(adminEmail);
+    const oauthLinks =
+      master._oauthLinks && typeof master._oauthLinks === "object"
+        ? (master._oauthLinks as Record<string, EdgeOAuthLinkRecord>)
+        : {};
+    for (const link of Object.values(oauthLinks)) {
+      if (link && link.empId === DEFAULT_ADMIN_EMP_ID && link.email) {
+        const clean = String(link.email).trim().toLowerCase();
+        if (clean.includes("@")) out.add(clean);
+      }
+    }
+  }
+  return Array.from(out);
 }
 
 export const EDGE_CORS_HEADERS: Record<string, string> = {
@@ -252,9 +358,11 @@ const MUTATING_FEATURES = new Set([
 
 export function resolveEffectiveAccessEdge(
   rawConfig: unknown,
-  user: { emp_id?: string; role?: string } | null
+  user: { emp_id?: string; role?: string } | null,
+  adminDisplayName = DEFAULT_ADMIN_DISPLAY_NAME
 ) {
   const config = normalizeGovernanceEdge(rawConfig);
+  const safeAdminDisplayName = String(adminDisplayName || "").trim().slice(0, 80) || DEFAULT_ADMIN_DISPLAY_NAME;
   const empId = String(user?.emp_id || "").trim();
   const isPrimaryAdmin = empId === DEFAULT_ADMIN_EMP_ID;
   const rawRole = String(user?.role || "").trim();
@@ -291,6 +399,7 @@ export function resolveEffectiveAccessEdge(
       screens,
       features,
       broadcast: config.broadcast,
+      adminDisplayName: safeAdminDisplayName,
       reasons: { workspaces: {}, screens: {}, features: {} },
     };
   }
@@ -352,6 +461,7 @@ export function resolveEffectiveAccessEdge(
     screens,
     features,
     broadcast: config.broadcast,
+    adminDisplayName: safeAdminDisplayName,
     reasons: { workspaces: {}, screens: {}, features: {} },
   };
 }

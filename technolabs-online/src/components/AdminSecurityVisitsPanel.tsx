@@ -19,12 +19,17 @@ import type { AdminSecurityOverview } from "../../shared/securityAnalytics";
 
 interface AdminSecurityVisitsPanelProps {
   adminToken: string;
+  onAuthExpired?: () => void;
   onShowBanner?: (msg: string, tone?: "success" | "error" | "info") => void;
 }
 
 type SubTab = "accounts" | "visits" | "devices" | "resend";
 
-export function AdminSecurityVisitsPanel({ adminToken, onShowBanner }: AdminSecurityVisitsPanelProps) {
+export function AdminSecurityVisitsPanel({
+  adminToken,
+  onAuthExpired,
+  onShowBanner,
+}: AdminSecurityVisitsPanelProps) {
   const [subTab, setSubTab] = useState<SubTab>("accounts");
   const [data, setData] = useState<AdminSecurityOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -61,6 +66,10 @@ export function AdminSecurityVisitsPanel({ adminToken, onShowBanner }: AdminSecu
         cache: "no-store",
         headers: authHeaders(false),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const json = (await res.json().catch(() => ({}))) as AdminSecurityOverview & {
         success?: boolean;
         error?: string;
@@ -80,7 +89,7 @@ export function AdminSecurityVisitsPanel({ adminToken, onShowBanner }: AdminSecu
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [authHeaders]);
+  }, [authHeaders, onAuthExpired]);
 
   useEffect(() => {
     void fetchOverview(false);
@@ -103,6 +112,10 @@ export function AdminSecurityVisitsPanel({ adminToken, onShowBanner }: AdminSecu
         headers: authHeaders(true),
         body: JSON.stringify(payload),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return false;
+      }
       const json = (await res.json().catch(() => ({}))) as {
         success?: boolean;
         message?: string;
@@ -157,6 +170,10 @@ export function AdminSecurityVisitsPanel({ adminToken, onShowBanner }: AdminSecu
         headers: authHeaders(true),
         body: JSON.stringify({ action: "test_resend_email", recipientEmail: testEmail.trim() }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const json = (await res.json().catch(() => ({}))) as {
         sent?: boolean;
         configured?: boolean;

@@ -334,7 +334,7 @@ export function EmployeeAuthModal({
             <div className="px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
                 <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
-                  تم التحقق وحفظ الجهاز عبر Google
+                  الحساب المتصل عبر Google
                 </div>
                 <div className="font-mono font-bold text-slate-900 dark:text-white truncate" dir="ltr">
                   {googleGateEmail}

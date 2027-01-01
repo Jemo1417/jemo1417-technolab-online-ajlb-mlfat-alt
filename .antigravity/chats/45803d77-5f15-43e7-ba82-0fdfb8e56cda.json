@@ -64,6 +64,18 @@
       "created_at": "2027-01-01T11:39:18.504Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "bcd29818-ade1-45f3-888a-6b7597dfb253",
+      "role": "user",
+      "content": "I attached images: .antigravity/uploads/photo-1798807573-1.jpg, .antigravity/uploads/photo-1798807573-2.jpg, .antigravity/uploads/photo-1798807573-3.jpg, .antigravity/uploads/photo-1798807573-4.jpg.\n\nهونالك مشكلتين الاولى صفحة تسجيل الدخول في قوقل لا تظهر بالاجبار عند التسجيل الاول \n\nوالمشكلة الثالثة في نقطة التتبع تظهر للجميع انهم تحت المراقبه هنالك مشاكل كثير حلها لي وارغب بإضافة ميزة اعدل اسمي الذي يظهر للجميع في تواصل الواتساب او الدعم وهكذا \nاضف لس خانة \n\nالمشكلة الثانية التطبيق فتح معي وفيه مشكلة auth وصفحة الادمن لا تفتح معي حل المشكلة ي غالي",
+      "status": "pending",
+      "model": "gemini-pro-orchestrator-neon",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2027-01-01T12:47:00.919Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }

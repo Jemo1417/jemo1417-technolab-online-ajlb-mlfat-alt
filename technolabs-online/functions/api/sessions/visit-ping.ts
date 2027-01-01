@@ -28,9 +28,20 @@ export const onRequestPost = async (context: { request: Request; env: EdgeEnv })
   const visitId = String(body.visitId || "").trim();
   const ended = Boolean(body.ended);
   const bodyGateToken = typeof body.gateToken === "string" ? body.gateToken : undefined;
+  const bodySessionToken = typeof body.sessionToken === "string" ? body.sessionToken.trim() : "";
+  const effectiveRequest =
+    !request.headers.get("x-session-token") && bodySessionToken
+      ? new Request(request.url, {
+          method: request.method,
+          headers: new Headers([
+            ...Array.from(request.headers.entries()),
+            ["x-session-token", bodySessionToken],
+          ]),
+        })
+      : request;
   const master = await readMasterStateEdge(env);
-  const session = await verifySessionEdge(env, request);
-  const trustedDevice = await resolveTrustedGoogleDeviceEdge(master, request, bodyGateToken);
+  const session = await verifySessionEdge(env, effectiveRequest);
+  const trustedDevice = await resolveTrustedGoogleDeviceEdge(master, effectiveRequest, bodyGateToken);
 
   if (!session.valid && !trustedDevice) {
     return jsonResponse({ success: false, error: "غير مصرح بتحديث سجل الزيارة." }, 401, request);

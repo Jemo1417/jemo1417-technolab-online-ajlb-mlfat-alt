@@ -23,6 +23,7 @@ import {
   LAB_SCREENS_CATALOG,
   ROLE_DISPLAY_LABELS,
   TOP_WORKSPACES_CATALOG,
+  normalizeGovernanceConfigClient,
   previewEffectiveAccessClient,
   type AccessGovernanceConfig,
   type AccreditationReadinessReport,
@@ -47,6 +48,7 @@ interface AdminUserGovernancePanelProps {
   adminToken: string;
   staffList: StaffSummary[];
   onPolicySaved?: () => void;
+  onAuthExpired?: () => void;
   onStatusMessage: (text: string, tone?: "success" | "error" | "info") => void;
 }
 
@@ -57,6 +59,7 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
   adminToken,
   staffList,
   onPolicySaved,
+  onAuthExpired,
   onStatusMessage,
 }) => {
   const [governance, setGovernance] = useState<AccessGovernanceConfig | null>(null);
@@ -112,19 +115,23 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
     setLoading(true);
     try {
       const res = await fetch("/api/admin/governance", {
+        credentials: "include",
         headers: adminToken ? { "x-admin-token": adminToken } : {},
         cache: "no-store",
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       if (!res.ok) throw new Error("failed");
       const data = await res.json();
-      if (data.governance) {
-        setGovernance(data.governance);
-        setBroadcastMsg(data.governance.broadcast?.message || "");
-        setBroadcastTone(data.governance.broadcast?.tone || "info");
-        setBroadcastRequireAck(
-          data.governance.broadcast ? Boolean(data.governance.broadcast.requireAck) : true
-        );
-      }
+      const normalized = normalizeGovernanceConfigClient(data.governance);
+      setGovernance(normalized);
+      setBroadcastMsg(normalized.broadcast?.message || "");
+      setBroadcastTone(normalized.broadcast?.tone || "info");
+      setBroadcastRequireAck(
+        normalized.broadcast ? Boolean(normalized.broadcast.requireAck) : true
+      );
       if (Array.isArray(data.sessions)) setSessions(data.sessions);
       if (data.readiness) setReadiness(data.readiness);
       setDirty(false);
@@ -133,7 +140,7 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
     } finally {
       setLoading(false);
     }
-  }, [adminToken, onStatusMessage]);
+  }, [adminToken, onAuthExpired, onStatusMessage]);
 
   useEffect(() => {
     void loadGovernanceData();
@@ -149,23 +156,24 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
   };
 
   const getWorkspaceValue = (wsKey: TopWorkspaceKey): { value: boolean; inherited: boolean } => {
-    if (!governance) return { value: true, inherited: false };
+    if (!governance?.globalPolicy?.workspaces) return { value: true, inherited: false };
+    const baseVal = governance.globalPolicy.workspaces[wsKey] ?? true;
     if (scopeMode === "global") {
-      return { value: governance.globalPolicy.workspaces[wsKey], inherited: false };
+      return { value: baseVal, inherited: false };
     }
     if (scopeMode === "role") {
-      const presetVal = governance.rolePresets[selectedRole]?.workspaces?.[wsKey];
+      const presetVal = governance.rolePresets?.[selectedRole]?.workspaces?.[wsKey];
       if (typeof presetVal === "boolean") return { value: presetVal, inherited: false };
-      return { value: governance.globalPolicy.workspaces[wsKey], inherited: true };
+      return { value: baseVal, inherited: true };
     }
-    const uOver = governance.userOverrides[selectedEmpId]?.workspaces?.[wsKey];
+    const uOver = governance.userOverrides?.[selectedEmpId]?.workspaces?.[wsKey];
     if (typeof uOver === "boolean") return { value: uOver, inherited: false };
     const emp = nonAdminStaff.find((s) => s.emp_id === selectedEmpId);
     const empRole: EditableRoleKey =
       emp && emp.role !== "admin" ? emp.role : "staff";
-    const rVal = governance.rolePresets[empRole]?.workspaces?.[wsKey];
+    const rVal = governance.rolePresets?.[empRole]?.workspaces?.[wsKey];
     return {
-      value: typeof rVal === "boolean" ? rVal : governance.globalPolicy.workspaces[wsKey],
+      value: typeof rVal === "boolean" ? rVal : baseVal,
       inherited: true,
     };
   };
@@ -210,22 +218,23 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
   };
 
   const getScreenValue = (scKey: LabScreenKey): { value: ScreenAccessMode; inherited: boolean } => {
-    if (!governance) return { value: "full", inherited: false };
+    if (!governance?.globalPolicy?.screens) return { value: "full", inherited: false };
+    const baseVal = governance.globalPolicy.screens[scKey] || "full";
     if (scopeMode === "global") {
-      return { value: governance.globalPolicy.screens[scKey], inherited: false };
+      return { value: baseVal, inherited: false };
     }
     if (scopeMode === "role") {
-      const rVal = governance.rolePresets[selectedRole]?.screens?.[scKey];
+      const rVal = governance.rolePresets?.[selectedRole]?.screens?.[scKey];
       if (rVal) return { value: rVal, inherited: false };
-      return { value: governance.globalPolicy.screens[scKey], inherited: true };
+      return { value: baseVal, inherited: true };
     }
-    const uVal = governance.userOverrides[selectedEmpId]?.screens?.[scKey];
+    const uVal = governance.userOverrides?.[selectedEmpId]?.screens?.[scKey];
     if (uVal) return { value: uVal, inherited: false };
     const emp = nonAdminStaff.find((s) => s.emp_id === selectedEmpId);
     const empRole: EditableRoleKey = emp && emp.role !== "admin" ? emp.role : "staff";
-    const rVal = governance.rolePresets[empRole]?.screens?.[scKey];
+    const rVal = governance.rolePresets?.[empRole]?.screens?.[scKey];
     return {
-      value: rVal || governance.globalPolicy.screens[scKey],
+      value: rVal || baseVal,
       inherited: true,
     };
   };
@@ -273,22 +282,23 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
   };
 
   const getFeatureValue = (ftKey: FeatureFlagKey): { value: boolean; inherited: boolean } => {
-    if (!governance) return { value: true, inherited: false };
+    if (!governance?.globalPolicy?.features) return { value: true, inherited: false };
+    const baseVal = governance.globalPolicy.features[ftKey] ?? true;
     if (scopeMode === "global") {
-      return { value: governance.globalPolicy.features[ftKey], inherited: false };
+      return { value: baseVal, inherited: false };
     }
     if (scopeMode === "role") {
-      const rVal = governance.rolePresets[selectedRole]?.features?.[ftKey];
+      const rVal = governance.rolePresets?.[selectedRole]?.features?.[ftKey];
       if (typeof rVal === "boolean") return { value: rVal, inherited: false };
-      return { value: governance.globalPolicy.features[ftKey], inherited: true };
+      return { value: baseVal, inherited: true };
     }
-    const uVal = governance.userOverrides[selectedEmpId]?.features?.[ftKey];
+    const uVal = governance.userOverrides?.[selectedEmpId]?.features?.[ftKey];
     if (typeof uVal === "boolean") return { value: uVal, inherited: false };
     const emp = nonAdminStaff.find((s) => s.emp_id === selectedEmpId);
     const empRole: EditableRoleKey = emp && emp.role !== "admin" ? emp.role : "staff";
-    const rVal = governance.rolePresets[empRole]?.features?.[ftKey];
+    const rVal = governance.rolePresets?.[empRole]?.features?.[ftKey];
     return {
-      value: typeof rVal === "boolean" ? rVal : governance.globalPolicy.features[ftKey],
+      value: typeof rVal === "boolean" ? rVal : baseVal,
       inherited: true,
     };
   };
@@ -338,12 +348,17 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
     try {
       const res = await fetch("/api/admin/governance", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(),
         body: JSON.stringify({ governance }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
-        setGovernance(data.governance);
+        setGovernance(normalizeGovernanceConfigClient(data.governance));
         setDirty(false);
         onStatusMessage(
           `تم حفظ وبث صلاحيات الشاشات والخواص لحظياً إلى ${data.delivered ?? 0} جهاز متصل.`,
@@ -365,11 +380,16 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
     try {
       const res = await fetch("/api/admin/governance/reset", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
-        setGovernance(data.governance);
+        setGovernance(normalizeGovernanceConfigClient(data.governance));
         setDirty(false);
         onStatusMessage("تمت استعادة الإعدادات الافتراضية الآمنة وبثها لكل الأجهزة.", "info");
         onPolicySaved?.();
@@ -386,6 +406,7 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
     try {
       const res = await fetch("/api/admin/broadcast", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(),
         body: JSON.stringify({
           message: clear ? "" : broadcastMsg,
@@ -393,6 +414,10 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
           requireAck: broadcastRequireAck,
         }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         setGovernance((prev) => (prev ? { ...prev, broadcast: data.broadcast || null } : prev));
@@ -419,9 +444,14 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
     try {
       const res = await fetch("/api/admin/sessions/revoke", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(),
         body: JSON.stringify({ emp_id: targetEmpId }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         if (Array.isArray(data.sessions)) setSessions(data.sessions);
@@ -447,8 +477,13 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
     try {
       const res = await fetch("/api/admin/ai-executive-brief", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         setExecutiveBrief(data.brief || "");
@@ -496,7 +531,7 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
   // MODE 1: FULL SCREEN, WORKSPACE, FEATURE FLAGS & HEAD SECTION GOVERNANCE
   // =========================================================================
   if (mode === "screens") {
-    const selectedUserOverride = selectedEmpId ? governance.userOverrides[selectedEmpId] || {} : {};
+    const selectedUserOverride = selectedEmpId ? governance.userOverrides?.[selectedEmpId] || {} : {};
     const groups: Array<{ id: "supply" | "clinical" | "quality" | "team"; title: string }> = [
       { id: "supply", title: "1. المخزون والإمداد" },
       { id: "clinical", title: "2. العمليات السريرية" },
@@ -1282,7 +1317,7 @@ export const AdminUserGovernancePanel: React.FC<AdminUserGovernancePanelProps> =
             </div>
           </div>
 
-          {governance.broadcast && governance.broadcast.acknowledgedBy.length > 0 && (
+          {governance.broadcast && Array.isArray(governance.broadcast.acknowledgedBy) && governance.broadcast.acknowledgedBy.length > 0 && (
             <div className="pt-3 border-t border-slate-100 space-y-1.5">
               <p className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
                 <UserCheck className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />

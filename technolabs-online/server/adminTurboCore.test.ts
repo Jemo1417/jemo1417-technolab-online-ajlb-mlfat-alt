@@ -78,6 +78,7 @@ test("normalizeAdminControls defaults to Jamal 0505610803 and Lab 0543296054 and
   assert.equal(DEFAULT_LAB_PHONE, "0543296054");
 
   const defaults = normalizeAdminControls(null);
+  assert.equal(defaults.adminDisplayName, "Jamal Asiri");
   assert.equal(defaults.adminPhone, "0505610803");
   assert.equal(defaults.labPhone, "0543296054");
   assert.equal(defaults.waRoutingMode, "both");
@@ -87,6 +88,7 @@ test("normalizeAdminControls defaults to Jamal 0505610803 and Lab 0543296054 and
   assert.equal(normalizeSaudiMobile("٠٥٠٥٦١٠٨٠٣", "0505610803"), "0505610803");
 
   const updated = normalizeAdminControls({
+    adminDisplayName: "  أ. جمال عسيري  ",
     adminPhone: "966505610803",
     labPhone: "0543296054",
     waRoutingMode: "lab",
@@ -94,12 +96,16 @@ test("normalizeAdminControls defaults to Jamal 0505610803 and Lab 0543296054 and
     globalAnnouncement: "  جرد طارئ الساعة 2 ظهراً  ",
     globalAnnouncementTone: "urgent",
   });
+  assert.equal(updated.adminDisplayName, "أ. جمال عسيري");
   assert.equal(updated.adminPhone, "0505610803");
   assert.equal(updated.labPhone, "0543296054");
   assert.equal(updated.waRoutingMode, "lab");
   assert.equal(updated.maintenanceReadOnly, true);
   assert.equal(updated.globalAnnouncement, "جرد طارئ الساعة 2 ظهراً");
   assert.equal(updated.globalAnnouncementTone, "urgent");
+
+  const blankName = normalizeAdminControls({ adminDisplayName: "   " });
+  assert.equal(blankName.adminDisplayName, "Jamal Asiri");
 });
 
 test("normalizeStaffPermissionsUpdate uses real 12 TechnoLabs permissions including annual_reports_mgmt and protects Admin 32726 from lockout", () => {

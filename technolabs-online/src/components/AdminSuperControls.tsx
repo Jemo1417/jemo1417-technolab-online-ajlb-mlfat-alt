@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 export interface AdminControlsState {
+  adminDisplayName: string;
   adminPhone: string;
   labPhone: string;
   waRoutingMode: "admin" | "lab" | "both";
@@ -43,6 +44,7 @@ interface AdminSuperControlsProps {
   onControlsSaved: (next: AdminControlsState) => void;
   onArchiveUpdated: (next: DeletedArchiveEntry[]) => void;
   onJumpToLabTab?: (tabId: string) => void;
+  onAuthExpired?: () => void;
   onStatusMessage: (msg: string, tone?: "success" | "error" | "info") => void;
 }
 
@@ -70,6 +72,7 @@ export const AdminSuperControls: React.FC<AdminSuperControlsProps> = ({
   onControlsSaved,
   onArchiveUpdated,
   onJumpToLabTab,
+  onAuthExpired,
   onStatusMessage,
 }) => {
   const [form, setForm] = useState<AdminControlsState>(controls);
@@ -100,19 +103,24 @@ export const AdminSuperControls: React.FC<AdminSuperControlsProps> = ({
     try {
       const res = await fetch("/api/admin/controls", {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-token": adminToken,
+          ...(adminToken ? { "x-admin-token": adminToken } : {}),
         },
         body: JSON.stringify(payload),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || "تعذر حفظ إعدادات النظام.");
       }
       setForm(data.controls);
       onControlsSaved(data.controls);
-      onStatusMessage("تم حفظ إعدادات التحكم الشامل وأرقام التواصل ومزامنتها لجميع الأجهزة.", "success");
+      onStatusMessage("تم حفظ الاسم العام وإعدادات التواصل ومزامنتها لجميع الأجهزة.", "success");
     } catch (err) {
       onStatusMessage(err instanceof Error ? err.message : "خطأ في الحفظ", "error");
     } finally {
@@ -125,20 +133,26 @@ export const AdminSuperControls: React.FC<AdminSuperControlsProps> = ({
     setSendingWa(true);
     setLastWaLinks([]);
     try {
+      const publicName = (form.adminDisplayName || "").trim() || "Jamal Asiri";
       const res = await fetch("/api/admin/whatsapp/dispatch", {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-token": adminToken,
+          ...(adminToken ? { "x-admin-token": adminToken } : {}),
         },
         body: JSON.stringify({
           target: waTarget,
           title: "تنبيه إداري مباشر — TechnoLabs Pro",
           message:
             waText.trim() ||
-            `تنبيه إداري من أ. جمال عسيري (Admin - 32726) — المختبر الطبي`,
+            `تنبيه إداري من ${publicName} (Admin - 32726) — المختبر الطبي`,
         }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || "تعذر إرسال التنبيه.");
@@ -174,12 +188,17 @@ export const AdminSuperControls: React.FC<AdminSuperControlsProps> = ({
     try {
       const res = await fetch("/api/admin/change-password", {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-token": adminToken,
+          ...(adminToken ? { "x-admin-token": adminToken } : {}),
         },
         body: JSON.stringify({ emp_id: "32726", newPassword: newAdminPwd.trim() }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || "فشل تحديث كلمة المرور.");
@@ -199,12 +218,17 @@ export const AdminSuperControls: React.FC<AdminSuperControlsProps> = ({
     try {
       const res = await fetch("/api/admin/archive/restore", {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-token": adminToken,
+          ...(adminToken ? { "x-admin-token": adminToken } : {}),
         },
         body: JSON.stringify({ archiveId }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onAuthExpired?.();
+        return;
+      }
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || "تعذر استرجاع السجل.");
@@ -235,9 +259,26 @@ export const AdminSuperControls: React.FC<AdminSuperControlsProps> = ({
             <span className="text-[11px] font-mono text-slate-500">حصرية للأدمن</span>
           </div>
 
+          <label className="space-y-1 block">
+            <span className="text-xs font-semibold text-slate-700">
+              الاسم الظاهر للجميع (في تواصل الواتساب والدعم والنظام)
+            </span>
+            <input
+              type="text"
+              maxLength={80}
+              value={form.adminDisplayName || ""}
+              onChange={(e) => setForm((p) => ({ ...p, adminDisplayName: e.target.value }))}
+              placeholder="مثال: أ. جمال عسيري"
+              aria-label="الاسم الظاهر للجميع في الواتساب والدعم"
+              className="w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-sky-500"
+            />
+          </label>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1 block">
-              <span className="text-xs font-semibold text-slate-700">رقم جوال الأدمن (جمال عسيري)</span>
+              <span className="text-xs font-semibold text-slate-700">
+                رقم جوال المسؤول ({form.adminDisplayName || "Jamal Asiri"})
+              </span>
               <input
                 type="tel"
                 dir="ltr"

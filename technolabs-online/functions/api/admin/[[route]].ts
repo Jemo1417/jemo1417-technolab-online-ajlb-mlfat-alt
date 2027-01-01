@@ -11,12 +11,17 @@ import {
   hashPasswordEdge,
   isPasswordHashEdge,
   jsonResponse,
+  normalizeAdminControlsEdge,
   normalizeGovernanceEdge,
   readMasterStateEdge,
   recordEdgeLoginFailure,
+  resolveAdminDisplayNameEdge,
+  resolveOwnerEmailListEdge,
   revokeEdgeDeviceSessions,
   signAdminTokenEdge,
   signUserSessionEdge,
+  stripProtectedEdgePatchKeys,
+  timingSafeEqualStr,
   verifyAdminTokenEdge,
   verifyPasswordEdge,
   writeMasterStateEdge,
@@ -24,9 +29,92 @@ import {
   type EdgeOAuthLinkRecord,
   type EdgeTrustedGoogleDeviceRecord,
 } from "../_governance";
-import { buildAdminSecurityOverview, hashOtpWithSalt, OTP_MAX_ATTEMPTS, OTP_TTL_MS, randomHexId, type PendingOtpRecord, type Staff2FaProfile } from "../../../shared/securityAnalytics";
+import { buildAdminSecurityOverview, hashOtpWithSalt, maskEmail, OTP_MAX_ATTEMPTS, OTP_TTL_MS, randomHexId, verifyOtpWithSalt, type PendingOtpRecord, type Staff2FaProfile } from "../../../shared/securityAnalytics";
 import { buildEmailOtpHtml, DEFAULT_RESEND_FROM, sendResendEmail } from "../../../shared/resendMailer";
 import { generateNumericOtp } from "../../../shared/totp";
+import { verifyOAuthIdToken } from "../../../shared/oauthVerifier";
+import { computeSha256Hex } from "../../../shared/sha256Seal";
+import firebaseConfig from "../../../firebase-applet-config.json";
+
+const SNAPSHOTS_KV_KEY = "technolab_snapshots_v1";
+const MAX_EDGE_SNAPSHOTS = 20;
+
+interface EdgeSnapshotRecord {
+  id: string;
+  label: string;
+  createdAt: string;
+  createdBy: string;
+  versionHash: string;
+  sha256: string;
+  sizeBytes: number;
+  counts: {
+    staff: number;
+    inventory: number;
+    devices: number;
+    kpis: number;
+    auditLogs: number;
+  };
+  state: Record<string, unknown>;
+}
+
+function normalizeWaPhoneEdge(raw: unknown, fallback = "966505610803"): string {
+  const arabicMap: Record<string, string> = {
+    "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+    "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
+  };
+  const ascii = String(raw || "").replace(/[٠-٩]/g, (d) => arabicMap[d] || d);
+  let digits = ascii.replace(/[^0-9]/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("96605") && digits.length === 13) digits = "966" + digits.slice(4);
+  else if (/^05\d{8}$/.test(digits)) digits = "966" + digits.slice(1);
+  else if (/^5\d{8}$/.test(digits)) digits = "966" + digits;
+  return digits || fallback;
+}
+
+function maskSaudiPhoneEdge(phone: string): string {
+  const clean = String(phone || "").replace(/\D/g, "");
+  if (clean.length < 6) return "****";
+  return `${clean.slice(0, 3)}****${clean.slice(-2)}`;
+}
+
+async function readSnapshotsEdge(env: EdgeEnv): Promise<EdgeSnapshotRecord[]> {
+  if (!env.TECHNOLAB_KV) return [];
+  const raw = await env.TECHNOLAB_KV.get(SNAPSHOTS_KV_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as EdgeSnapshotRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeSnapshotsEdge(env: EdgeEnv, list: EdgeSnapshotRecord[]): Promise<void> {
+  if (!env.TECHNOLAB_KV) return;
+  await env.TECHNOLAB_KV.put(SNAPSHOTS_KV_KEY, JSON.stringify(list.slice(0, MAX_EDGE_SNAPSHOTS)));
+}
+
+function toSnapshotSummary(s: EdgeSnapshotRecord) {
+  return {
+    id: s.id,
+    label: s.label,
+    createdAt: s.createdAt,
+    createdBy: s.createdBy,
+    versionHash: s.versionHash,
+    sha256: s.sha256,
+    sizeBytes: s.sizeBytes,
+    counts: s.counts,
+  };
+}
+
+function computeFastHashEdge(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${(h >>> 0).toString(16).padStart(8, "0")}_${text.length.toString(16)}`;
+}
 
 export const onRequestOptions = async (context: { request: Request }) =>
   new Response(null, { status: 204, headers: buildCorsHeaders(context.request) });
@@ -88,11 +176,247 @@ export const onRequest = async (context: {
       await writeMasterStateEdge(env, { ...master, staffPasswords: nextPwds });
     }
     await clearEdgeLoginFailures(env, rateKey);
+    const controls = normalizeAdminControlsEdge(master.adminControls);
     const token = await signAdminTokenEdge(env, DEFAULT_ADMIN_EMP_ID);
     const sessionToken = await signUserSessionEdge(env, DEFAULT_ADMIN_EMP_ID, "admin");
     const cookies = buildSessionCookieList(request, { sessionToken, adminToken: token });
     return attachSetCookies(
-      jsonResponse({ success: true, token, sessionToken, emp_id: DEFAULT_ADMIN_EMP_ID }, 200, request),
+      jsonResponse({ success: true, token, sessionToken, emp_id: DEFAULT_ADMIN_EMP_ID, controls }, 200, request),
+      cookies
+    );
+  }
+
+  // 1b. Unauthenticated Admin (32726) Self-Service Password Recovery Routes
+  if (route === "password-recovery/status" && method === "GET") {
+    const master = await readMasterStateEdge(env);
+    const controls = normalizeAdminControlsEdge(master.adminControls);
+    const ownerEmails = resolveOwnerEmailListEdge(env, master);
+    const hasMeta = Boolean(env.WHATSAPP_API_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID);
+    const hasCallMeBot = Boolean(env.CALLMEBOT_APIKEY);
+    const hasWebhook = Boolean(env.WHATSAPP_API_URL);
+    const waConfigured = hasMeta || hasCallMeBot || hasWebhook;
+    const recoveryKeyConfigured = String(env.ADMIN_RECOVERY_KEY || "").trim().length >= 6;
+    return jsonResponse(
+      {
+        success: true,
+        adminEmpId: DEFAULT_ADMIN_EMP_ID,
+        googleOwnerEnabled: true,
+        maskedOwnerEmail: maskEmail(ownerEmails[0] || "alalkmy777@gmail.com"),
+        whatsappGatewayConfigured: waConfigured,
+        whatsappProviderLabel: hasMeta
+          ? "Meta WhatsApp Cloud API"
+          : hasCallMeBot
+            ? "CallMeBot WhatsApp Gateway"
+            : hasWebhook
+              ? "Custom WhatsApp Webhook"
+              : "Direct wa.me Push",
+        maskedAdminPhone: maskSaudiPhoneEdge(controls.adminPhone),
+        recoveryKeyConfigured,
+        hasActiveOtp: false,
+      },
+      200,
+      request
+    );
+  }
+
+  if (route === "password-recovery/request" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const empId = String(body.emp_id || "").trim();
+    const adminPhone = String(body.adminPhone || "").trim();
+    if (empId !== DEFAULT_ADMIN_EMP_ID) {
+      return jsonResponse(
+        { success: false, error: "الاسترداد الذاتي عبر النظام مخصص لحساب مدير النظام (32726) فقط." },
+        400,
+        request
+      );
+    }
+    const master = await readMasterStateEdge(env);
+    const controls = normalizeAdminControlsEdge(master.adminControls);
+    if (normalizeWaPhoneEdge(adminPhone, "") !== normalizeWaPhoneEdge(controls.adminPhone)) {
+      return jsonResponse(
+        { success: false, error: "رقم الجوال المدخل لا يطابق رقم جوال الأدمن المعتمد في النظام." },
+        403,
+        request
+      );
+    }
+    const hasCallMeBot = Boolean(env.CALLMEBOT_APIKEY);
+    const hasMeta = Boolean(env.WHATSAPP_API_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID);
+    const hasWebhook = Boolean(env.WHATSAPP_API_URL);
+    if (!hasCallMeBot && !hasMeta && !hasWebhook) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "WHATSAPP_GATEWAY_NOT_CONFIGURED",
+          error: "بوابة الإرسال التلقائي لواتساب غير مفعّلة على الخادم حالياً. استخدم خيار «التحقق بحساب Google المالك» للاسترداد الفوري.",
+        },
+        400,
+        request
+      );
+    }
+    const otpCode = generateNumericOtp(6);
+    const salt = randomHexId("adm_", 8);
+    const hashHex = await hashOtpWithSalt(otpCode, salt);
+    const nowMs = Date.now();
+    if (env.TECHNOLAB_KV) {
+      await env.TECHNOLAB_KV.put(
+        "admin_recovery_otp_v1",
+        JSON.stringify({ salt, hashHex, expiresAtMs: nowMs + OTP_TTL_MS, attempts: 0 }),
+        { expirationTtl: 660 }
+      );
+    }
+    const targetPhone = normalizeWaPhoneEdge(controls.adminPhone);
+    const text = `*[TechnoLab]* رمز استرداد كلمة مرور الأدمن (32726): *${otpCode}*\nصالح لمدة 10 دقائق.`;
+    let sent = false;
+    try {
+      if (hasMeta && env.WHATSAPP_API_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID) {
+        const res = await fetch(
+          `https://graph.facebook.com/v20.0/${encodeURIComponent(env.WHATSAPP_PHONE_NUMBER_ID)}/messages`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${env.WHATSAPP_API_TOKEN}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ messaging_product: "whatsapp", to: targetPhone, type: "text", text: { body: text } }),
+          }
+        );
+        sent = res.ok;
+      } else if (hasCallMeBot && env.CALLMEBOT_APIKEY) {
+        const res = await fetch(
+          `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(targetPhone)}&text=${encodeURIComponent(text)}&apikey=${encodeURIComponent(env.CALLMEBOT_APIKEY)}`
+        );
+        sent = res.ok;
+      } else if (hasWebhook && env.WHATSAPP_API_URL) {
+        const res = await fetch(env.WHATSAPP_API_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(env.WHATSAPP_API_TOKEN ? { Authorization: `Bearer ${env.WHATSAPP_API_TOKEN}` } : {}),
+          },
+          body: JSON.stringify({ phone: targetPhone, to: targetPhone, body: text }),
+        });
+        sent = res.ok;
+      }
+    } catch {
+      sent = false;
+    }
+    if (!sent) {
+      return jsonResponse(
+        { success: false, error: "تعذر تسليم رمز التحقق عبر واتساب حالياً. استخدم التحقق بحساب Google المالك." },
+        502,
+        request
+      );
+    }
+    return jsonResponse(
+      {
+        success: true,
+        delivery: "whatsapp_gateway",
+        maskedPhone: maskSaudiPhoneEdge(controls.adminPhone),
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        message: `تم إرسال رمز تحقق مكون من 6 أرقام إلى جوال الأدمن المسجل (${maskSaudiPhoneEdge(controls.adminPhone)}).`,
+      },
+      200,
+      request
+    );
+  }
+
+  if (route === "password-recovery/verify" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const empId = String(body.emp_id || "").trim();
+    const recMethod = String(body.method || "").trim();
+    const newPassword = String(body.newPassword || "").trim();
+    const confirmPassword = String(body.confirmPassword || "").trim();
+    if (empId !== DEFAULT_ADMIN_EMP_ID) {
+      return jsonResponse({ success: false, error: "إعادة تعيين كلمة مرور الأدمن محصورة بالرقم الوظيفي (32726) فقط." }, 403, request);
+    }
+    if (newPassword.length < 6 || newPassword !== confirmPassword) {
+      return jsonResponse({ success: false, error: "كلمة المرور يجب أن تكون 6 خانات على الأقل ومتطابقة مع التأكيد." }, 400, request);
+    }
+    const master = await readMasterStateEdge(env);
+    let methodLabel = "";
+    if (recMethod === "google_owner") {
+      const idToken = String(body.firebaseIdToken || "").trim();
+      if (!idToken) {
+        return jsonResponse({ success: false, error: "يرجى إتمام التحقق عبر حساب Google المالك أولاً." }, 400, request);
+      }
+      const identity = await verifyOAuthIdToken(idToken, {
+        expectedProvider: "google",
+        firebaseProjectId: env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+        googleClientIds: [env.GOOGLE_OAUTH_CLIENT_ID || "", firebaseConfig.oAuthClientId].filter(Boolean),
+      });
+      const ownerEmails = resolveOwnerEmailListEdge(env, master);
+      if (!identity.valid || !identity.emailVerified || !identity.email || !ownerEmails.includes(identity.email.toLowerCase())) {
+        return jsonResponse({ success: false, error: "حساب Google المستخدم لا يطابق بريد مالك النظام المعتمد." }, 403, request);
+      }
+      methodLabel = `حساب Google المالك (${maskEmail(identity.email)})`;
+    } else if (recMethod === "whatsapp_otp") {
+      const otpCode = String(body.otpCode || "").trim();
+      const rawOtp = env.TECHNOLAB_KV ? await env.TECHNOLAB_KV.get("admin_recovery_otp_v1") : null;
+      if (!rawOtp) {
+        return jsonResponse({ success: false, error: "رمز التحقق منتهي الصلاحية أو غير موجود." }, 401, request);
+      }
+      const rec = JSON.parse(rawOtp) as { salt: string; hashHex: string; expiresAtMs: number; attempts: number };
+      if (rec.expiresAtMs <= Date.now() || rec.attempts >= OTP_MAX_ATTEMPTS) {
+        return jsonResponse({ success: false, error: "انتهت صلاحية رمز التحقق." }, 401, request);
+      }
+      const ok = await verifyOtpWithSalt(otpCode, rec.salt, rec.hashHex);
+      if (!ok) {
+        if (env.TECHNOLAB_KV) {
+          await env.TECHNOLAB_KV.put(
+            "admin_recovery_otp_v1",
+            JSON.stringify({ ...rec, attempts: rec.attempts + 1 }),
+            { expirationTtl: 660 }
+          );
+        }
+        return jsonResponse({ success: false, error: "رمز التحقق غير صحيح." }, 401, request);
+      }
+      if (env.TECHNOLAB_KV && typeof env.TECHNOLAB_KV.delete === "function") {
+        await env.TECHNOLAB_KV.delete("admin_recovery_otp_v1").catch(() => {});
+      }
+      methodLabel = "رمز تحقق OTP عبر واتساب الأدمن";
+    } else if (recMethod === "recovery_key") {
+      const recoveryKey = String(body.recoveryKey || "").trim();
+      const expectedKey = String(env.ADMIN_RECOVERY_KEY || "").trim();
+      if (expectedKey.length < 6 || !(await timingSafeEqualStr(recoveryKey, expectedKey))) {
+        return jsonResponse({ success: false, error: "مفتاح الاسترداد السري غير صحيح." }, 401, request);
+      }
+      methodLabel = "مفتاح الاسترداد السري (ADMIN_RECOVERY_KEY)";
+    } else {
+      return jsonResponse({ success: false, error: "طريقة الاسترداد غير مدعومة." }, 400, request);
+    }
+
+    const savedPwds = (
+      master.staffPasswords && typeof master.staffPasswords === "object" ? { ...master.staffPasswords } : {}
+    ) as Record<string, string>;
+    savedPwds[DEFAULT_ADMIN_EMP_ID] = await hashPasswordEdge(newPassword);
+    const adminName = resolveAdminDisplayNameEdge(master);
+    const existingLogs = Array.isArray(master.auditLogs) ? (master.auditLogs as Array<Record<string, unknown>>) : [];
+    await writeMasterStateEdge(env, {
+      ...master,
+      staffPasswords: savedPwds,
+      auditLogs: [
+        {
+          user: `${adminName} (${DEFAULT_ADMIN_EMP_ID}) [RECOVERY]`,
+          action: `إعادة تعيين كلمة مرور الأدمن عبر ${methodLabel}`,
+          time: new Date().toLocaleString("en-GB"),
+        },
+        ...existingLogs.slice(0, 299),
+      ],
+    });
+    const token = await signAdminTokenEdge(env, DEFAULT_ADMIN_EMP_ID);
+    const sessionToken = await signUserSessionEdge(env, DEFAULT_ADMIN_EMP_ID, "admin");
+    const controls = normalizeAdminControlsEdge(master.adminControls);
+    const cookies = buildSessionCookieList(request, { sessionToken, adminToken: token });
+    return attachSetCookies(
+      jsonResponse(
+        {
+          success: true,
+          token,
+          sessionToken,
+          emp_id: DEFAULT_ADMIN_EMP_ID,
+          controls,
+          message: "تم التحقق من هويتك وتعيين كلمة المرور الجديدة لحساب الأدمن (32726) بنجاح.",
+        },
+        200,
+        request
+      ),
       cookies
     );
   }
@@ -143,7 +467,7 @@ export const onRequest = async (context: {
     return jsonResponse(
       {
         success: true,
-        controls: master.adminControls || {},
+        controls: normalizeAdminControlsEdge(master.adminControls || { adminDisplayName: master.adminDisplayName }),
         deletedArchive: Array.isArray(master.deletedArchive) ? master.deletedArchive : [],
       },
       200,
@@ -154,13 +478,182 @@ export const onRequest = async (context: {
   if (route === "controls" && method === "POST") {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
-    const prevControls =
-      master.adminControls && typeof master.adminControls === "object"
-        ? (master.adminControls as Record<string, unknown>)
-        : {};
-    const nextControls = { ...prevControls, ...body };
-    await writeMasterStateEdge(env, { ...master, adminControls: nextControls });
+    const prevControls = normalizeAdminControlsEdge(
+      master.adminControls || { adminDisplayName: master.adminDisplayName }
+    );
+    const nextControls = normalizeAdminControlsEdge({ ...prevControls, ...body });
+    const staffList = Array.isArray(master.staff)
+      ? (master.staff as Array<Record<string, unknown>>).map((s) =>
+          String(s?.emp_id || "").trim() === DEFAULT_ADMIN_EMP_ID
+            ? { ...s, name: nextControls.adminDisplayName, phone: nextControls.adminPhone }
+            : s
+        )
+      : [];
+    const existingLogs = Array.isArray(master.auditLogs) ? (master.auditLogs as Array<Record<string, unknown>>) : [];
+    const waAdmin = normalizeWaPhoneEdge(nextControls.adminPhone, "966505610803");
+    const waLab = normalizeWaPhoneEdge(nextControls.labPhone, "966543296054");
+    await writeMasterStateEdge(env, {
+      ...master,
+      staff: staffList,
+      adminDisplayName: nextControls.adminDisplayName,
+      adminPhone: nextControls.adminPhone,
+      labPhone: nextControls.labPhone,
+      waTargetPhone: nextControls.waRoutingMode === "lab" ? waLab : waAdmin,
+      waLabPhone: waLab,
+      adminControls: nextControls,
+      auditLogs: [
+        {
+          user: `${nextControls.adminDisplayName} (${DEFAULT_ADMIN_EMP_ID}) [ADMIN]`,
+          action: `تحديث إعدادات التواصل والاسم العام (${nextControls.adminDisplayName} · الأدمن: ${nextControls.adminPhone} · المختبر: ${nextControls.labPhone})`,
+          time: new Date().toLocaleString("en-GB"),
+        },
+        ...existingLogs.slice(0, 299),
+      ],
+    });
     return jsonResponse({ success: true, controls: nextControls }, 200, request);
+  }
+
+  // 4b. POST /api/admin/whatsapp/dispatch
+  if (route === "whatsapp/dispatch" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const master = await readMasterStateEdge(env);
+    const controls = normalizeAdminControlsEdge(master.adminControls || { adminDisplayName: master.adminDisplayName });
+    const target = String(body.target || controls.waRoutingMode || "both");
+    const title = String(body.title || "تنبيه إداري من TechnoLabs Pro").trim();
+    const message = String(
+      body.message ||
+        `رسالة مباشرة من لوحة تحكم الإدارة (${controls.adminDisplayName} - ${DEFAULT_ADMIN_EMP_ID})\nجوال الأدمن: ${controls.adminPhone}\nجوال المختبر: ${controls.labPhone}`
+    ).trim();
+    const phones: Array<{ label: string; phone: string }> = [];
+    if (target === "admin" || target === "both") phones.push({ label: "جوال الأدمن", phone: controls.adminPhone });
+    if (target === "lab" || target === "both") phones.push({ label: "جوال المختبر", phone: controls.labPhone });
+    const results = phones.map((entry) => {
+      const normalized = normalizeWaPhoneEdge(entry.phone);
+      const waMeUrl = `https://wa.me/${normalized}?text=${encodeURIComponent(`*${title}*\n\n${message}`)}`;
+      return {
+        label: entry.label,
+        phone: entry.phone,
+        log: {
+          id: `wa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toISOString(),
+          recipientPhone: normalized,
+          status: "SIMULATED",
+          waMeUrl,
+        },
+      };
+    });
+    return jsonResponse({ success: true, results }, 200, request);
+  }
+
+  // 4c. Snapshots (GET / POST / restore / restore-partial / DELETE)
+  if (route === "snapshots" && method === "GET") {
+    const list = await readSnapshotsEdge(env);
+    return jsonResponse({ success: true, snapshots: list.map(toSnapshotSummary) }, 200, request);
+  }
+
+  if (route === "snapshots" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const master = await readMasterStateEdge(env);
+    const adminName = resolveAdminDisplayNameEdge(master);
+    const serialized = JSON.stringify(master);
+    const sha256 = await computeSha256Hex(serialized);
+    const snap: EdgeSnapshotRecord = {
+      id: randomHexId("snp_"),
+      label: String(body.label || `نقطة استعادة — ${new Date().toLocaleTimeString("en-GB")}`).trim().slice(0, 120),
+      createdAt: new Date().toISOString(),
+      createdBy: String(body.createdBy || `${adminName} (${DEFAULT_ADMIN_EMP_ID})`),
+      versionHash: computeFastHashEdge(serialized),
+      sha256,
+      sizeBytes: serialized.length,
+      counts: {
+        staff: Array.isArray(master.staff) ? master.staff.length : 0,
+        inventory: Array.isArray(master.inventory) ? master.inventory.length : 0,
+        devices: Array.isArray(master.devices) ? master.devices.length : 0,
+        kpis: Array.isArray(master.qualityKpis)
+          ? master.qualityKpis.length
+          : Array.isArray(master.kpis)
+            ? master.kpis.length
+            : 0,
+        auditLogs: Array.isArray(master.auditLogs) ? master.auditLogs.length : 0,
+      },
+      state: master,
+    };
+    const existing = await readSnapshotsEdge(env);
+    const next = [snap, ...existing].slice(0, MAX_EDGE_SNAPSHOTS);
+    await writeSnapshotsEdge(env, next);
+    return jsonResponse(
+      { success: true, snapshot: toSnapshotSummary(snap), snapshots: next.map(toSnapshotSummary) },
+      200,
+      request
+    );
+  }
+
+  if (route.startsWith("snapshots/") && method === "POST" && route.endsWith("/restore")) {
+    const id = decodeURIComponent(route.slice("snapshots/".length, -"/restore".length));
+    const list = await readSnapshotsEdge(env);
+    const found = list.find((s) => s.id === id);
+    if (!found) return jsonResponse({ success: false, error: "نقطة الاستعادة غير موجودة." }, 404, request);
+    await writeMasterStateEdge(env, found.state);
+    return jsonResponse({ success: true, snapshot: toSnapshotSummary(found) }, 200, request);
+  }
+
+  if (route.startsWith("snapshots/") && method === "POST" && route.endsWith("/restore-partial")) {
+    const id = decodeURIComponent(route.slice("snapshots/".length, -"/restore-partial".length));
+    const body = (await request.json().catch(() => ({}))) as { sections?: string[] };
+    const sections = Array.isArray(body.sections) ? body.sections : [];
+    const list = await readSnapshotsEdge(env);
+    const found = list.find((s) => s.id === id);
+    if (!found) return jsonResponse({ success: false, error: "نقطة الاستعادة غير موجودة." }, 404, request);
+    const master = await readMasterStateEdge(env);
+    const sectionKeyMap: Record<string, string[]> = {
+      inventory: ["inventory", "dispenseLogs", "poOrders"],
+      staff: ["staff", "staffPasswords"],
+      devices: ["devices"],
+      fridges: ["fridges", "biosafetyLogs"],
+      quality: ["qualityKpis", "kpis", "capaLogs", "lotVerifications"],
+      clinical: ["criticalLogs", "bloodBankUnits", "refRanges"],
+      handovers: ["handovers", "shifts", "tasks"],
+      policies: ["policies"],
+      governance: ["accessGovernance", "adminControls", "adminDisplayName"],
+    };
+    const nextState: Record<string, unknown> = { ...master };
+    const restoredSections: string[] = [];
+    for (const sec of sections) {
+      const keys = sectionKeyMap[sec];
+      if (!keys) continue;
+      for (const k of keys) {
+        if (k in found.state) nextState[k] = found.state[k];
+      }
+      restoredSections.push(sec);
+    }
+    await writeMasterStateEdge(env, nextState);
+    return jsonResponse({ success: true, restoredSections }, 200, request);
+  }
+
+  if (route.startsWith("snapshots/") && method === "DELETE") {
+    const id = decodeURIComponent(route.slice("snapshots/".length));
+    const list = await readSnapshotsEdge(env);
+    const next = list.filter((s) => s.id !== id);
+    await writeSnapshotsEdge(env, next);
+    return jsonResponse({ success: true, snapshots: next.map(toSnapshotSummary) }, 200, request);
+  }
+
+  // 4d. POST /api/admin/restore-json
+  if (route === "restore-json" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawState =
+      body.masterState && typeof body.masterState === "object"
+        ? (body.masterState as Record<string, unknown>)
+        : body.state && typeof body.state === "object"
+          ? (body.state as Record<string, unknown>)
+          : body.master_state && typeof body.master_state === "object"
+            ? (body.master_state as Record<string, unknown>)
+            : body;
+    const cleaned = stripProtectedEdgePatchKeys(rawState, true);
+    const master = await readMasterStateEdge(env);
+    const nextState = { ...master, ...cleaned };
+    await writeMasterStateEdge(env, nextState);
+    return jsonResponse({ success: true, updatedAt: new Date().toISOString() }, 200, request);
   }
 
   // 5. POST /api/admin/change-password
@@ -274,6 +767,7 @@ export const onRequest = async (context: {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const master = await readMasterStateEdge(env);
     const gov = normalizeGovernanceEdge(master.accessGovernance);
+    const adminName = resolveAdminDisplayNameEdge(master);
     const message = String(body.message || "").trim().slice(0, 320);
     if (!message || body.clear) {
       gov.broadcast = null;
@@ -284,7 +778,7 @@ export const onRequest = async (context: {
         tone: ["info", "warning", "urgent"].includes(String(body.tone)) ? String(body.tone) : "info",
         requireAck: Boolean(body.requireAck),
         createdAt: new Date().toLocaleString("en-GB"),
-        createdBy: "Jamal Asiri (32726)",
+        createdBy: `${adminName} (32726)`,
         acknowledgedBy: [],
       };
     }

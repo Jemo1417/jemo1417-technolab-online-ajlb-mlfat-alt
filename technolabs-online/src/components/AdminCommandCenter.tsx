@@ -109,6 +109,7 @@ interface AdminPlanTaskItem {
 const PLAN_STORAGE_KEY = "technolab_admin_plan_done_v2";
 
 const DEFAULT_CONTROLS: AdminControlsState = {
+  adminDisplayName: "Jamal Asiri",
   adminPhone: "0505610803",
   labPhone: "0543296054",
   waRoutingMode: "both",
@@ -382,8 +383,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<{ text: string; tone: "success" | "error" | "info" } | null>(null);
 
-  // Admin unlock prompt if HMAC token is missing/expired
-  const [needsUnlock, setNeedsUnlock] = useState(!adminToken);
+  // Admin unlock prompt — only shown when server rejects credentials/cookie (401/403)
+  const [needsUnlock, setNeedsUnlock] = useState(false);
   const [unlockPwd, setUnlockPwd] = useState("");
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockErr, setUnlockErr] = useState("");
@@ -435,10 +436,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   } | null>(null);
   const [checkingInfra, setCheckingInfra] = useState(false);
 
-  useEffect(() => {
-    setNeedsUnlock(!adminToken);
-  }, [adminToken]);
-
   const adminHeaders = useCallback(
     (json = false): HeadersInit => ({
       ...(json ? { "Content-Type": "application/json" } : {}),
@@ -446,6 +443,10 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     }),
     [adminToken]
   );
+
+  useEffect(() => {
+    if (adminToken) setNeedsUnlock(false);
+  }, [adminToken]);
 
   const showBanner = useCallback((text: string, tone: "success" | "error" | "info" = "info") => {
     setToast({ text, tone });
@@ -461,6 +462,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     try {
       const res = await fetch("/api/admin/auth", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ emp_id: "32726", password: unlockPwd.trim() }),
       });
@@ -474,11 +476,17 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       if (data.sessionToken) {
         try {
           window.sessionStorage.setItem("technolab_session_token_v1", data.sessionToken);
+          window.localStorage.setItem("technolab_session_token_v1", data.sessionToken);
         } catch {}
       }
+      try {
+        window.sessionStorage.setItem("technolab_admin_token_v1", data.token);
+        window.localStorage.setItem("technolab_admin_token_v1", data.token);
+      } catch {}
       onAdminTokenRefreshed?.(data.token);
-      if (data.controls) setControls(data.controls);
+      if (data.controls) setControls({ ...DEFAULT_CONTROLS, ...data.controls });
       showBanner("تم التحقق من هوية الأدمن (32726) وفتح صلاحيات التحكم الكامل.", "success");
+      void fetchAllAdminData();
     } catch {
       setUnlockErr("تعذر الاتصال بالخادم للتحقق.");
     } finally {
@@ -490,8 +498,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     setCheckingInfra(true);
     try {
       const [domRes, cfRes] = await Promise.all([
-        fetch("/api/domain/verify?domain=technolabs.online", { cache: "no-store", headers: adminHeaders() }),
-        fetch("/api/cloudflare/status", { cache: "no-store", headers: adminHeaders() }),
+        fetch("/api/domain/verify?domain=technolabs.online", { credentials: "include", cache: "no-store", headers: adminHeaders() }),
+        fetch("/api/cloudflare/status", { credentials: "include", cache: "no-store", headers: adminHeaders() }),
       ]);
       const dom = domRes.ok ? await domRes.json() : null;
       const cf = cfRes.ok ? await cfRes.json() : null;
@@ -512,9 +520,11 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
   const fetchAllAdminData = useCallback(async () => {
     try {
-      const [stateRes, metricsRes] = await Promise.all([
-        fetch("/api/worker", { cache: "no-store", headers: adminHeaders() }),
-        fetch("/api/sync/metrics", { cache: "no-store", headers: adminHeaders() }),
+      const [stateRes, metricsRes, snapRes, ctrlRes] = await Promise.all([
+        fetch("/api/worker", { credentials: "include", cache: "no-store", headers: adminHeaders() }),
+        fetch("/api/sync/metrics", { credentials: "include", cache: "no-store", headers: adminHeaders() }),
+        fetch("/api/admin/snapshots", { credentials: "include", cache: "no-store", headers: adminHeaders() }),
+        fetch("/api/admin/controls", { credentials: "include", cache: "no-store", headers: adminHeaders() }),
       ]);
       if (stateRes.ok) {
         const st = (await stateRes.json()) as Record<string, unknown>;
@@ -530,34 +540,52 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         setMetrics(mt);
       }
 
-      if (adminToken) {
-        const [snapRes, ctrlRes] = await Promise.all([
-          fetch("/api/admin/snapshots", { cache: "no-store", headers: adminHeaders() }),
-          fetch("/api/admin/controls", { cache: "no-store", headers: adminHeaders() }),
-        ]);
-        if (snapRes.status === 403 || ctrlRes.status === 403) {
-          setNeedsUnlock(true);
-        } else {
-          if (snapRes.ok) {
-            const sn = (await snapRes.json()) as { snapshots?: SnapshotItem[] };
-            setSnapshots(Array.isArray(sn.snapshots) ? sn.snapshots : []);
+      if (ctrlRes.status === 401 || ctrlRes.status === 403) {
+        setNeedsUnlock(true);
+        return;
+      }
+
+      setNeedsUnlock(false);
+      if (snapRes.ok) {
+        const sn = (await snapRes.json()) as { snapshots?: SnapshotItem[] };
+        setSnapshots(Array.isArray(sn.snapshots) ? sn.snapshots : []);
+      }
+      if (ctrlRes.ok) {
+        const ct = (await ctrlRes.json()) as {
+          controls?: Partial<AdminControlsState>;
+          deletedArchive?: DeletedArchiveEntry[];
+        };
+        if (ct.controls) setControls({ ...DEFAULT_CONTROLS, ...ct.controls });
+        if (Array.isArray(ct.deletedArchive)) setDeletedArchive(ct.deletedArchive);
+      }
+      // If cookie authorized admin access without an in-memory token, silently fetch a fresh token
+      if (!adminToken) {
+        try {
+          const meRes = await fetch("/api/auth/me", { credentials: "include", cache: "no-store" });
+          if (meRes.ok) {
+            const meData = (await meRes.json().catch(() => ({}))) as { adminToken?: string; token?: string };
+            if (meData.token) {
+              try {
+                window.sessionStorage.setItem("technolab_session_token_v1", meData.token);
+                window.localStorage.setItem("technolab_session_token_v1", meData.token);
+              } catch {}
+            }
+            if (meData.adminToken) {
+              try {
+                window.sessionStorage.setItem("technolab_admin_token_v1", meData.adminToken);
+                window.localStorage.setItem("technolab_admin_token_v1", meData.adminToken);
+              } catch {}
+              onAdminTokenRefreshed?.(meData.adminToken);
+            }
           }
-          if (ctrlRes.ok) {
-            const ct = (await ctrlRes.json()) as {
-              controls?: AdminControlsState;
-              deletedArchive?: DeletedArchiveEntry[];
-            };
-            if (ct.controls) setControls(ct.controls);
-            if (Array.isArray(ct.deletedArchive)) setDeletedArchive(ct.deletedArchive);
-          }
-        }
+        } catch {}
       }
     } catch {
       // Non-fatal
     } finally {
       setLoading(false);
     }
-  }, [adminToken, adminHeaders]);
+  }, [adminToken, adminHeaders, onAdminTokenRefreshed]);
 
   useEffect(() => {
     void fetchAllAdminData();
@@ -671,11 +699,12 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     try {
       const res = await fetch("/api/admin/staff-permissions", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(true),
         body: JSON.stringify({ emp_id: empId, ...patch }),
       });
       const data = await res.json();
-      if (res.status === 403) {
+      if (res.status === 401 || res.status === 403) {
         if (previousStaff) {
           setMasterState((prev) => (prev ? { ...prev, staff: previousStaff } : prev));
         }
@@ -708,6 +737,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     try {
       const res = await fetch("/api/admin/staff-permissions", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(true),
         body: JSON.stringify({
           action: "add_staff",
@@ -735,6 +765,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     try {
       const res = await fetch("/api/admin/staff-permissions", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(true),
         body: JSON.stringify({ action: "delete_staff", emp_id: pendingDeleteStaff.emp_id }),
       });
@@ -757,6 +788,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     try {
       const res = await fetch("/api/admin/staff-permissions", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(true),
         body: JSON.stringify({ action: "reset_password", emp_id: empId }),
       });
@@ -777,10 +809,11 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     try {
       const res = await fetch("/api/admin/snapshots", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(true),
         body: JSON.stringify({
           label: snapshotLabel.trim() || `نقطة استعادة يدوية — ${new Date().toLocaleTimeString("en-GB")}`,
-          createdBy: "Jamal Asiri (32726)",
+          createdBy: `${controls.adminDisplayName || "Jamal Asiri"} (32726)`,
         }),
       });
       const data = await res.json();
@@ -802,6 +835,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       if (pendingSnapConfirm.type === "restore") {
         const res = await fetch(`/api/admin/snapshots/${encodeURIComponent(pendingSnapConfirm.snap.id)}/restore`, {
           method: "POST",
+          credentials: "include",
           headers: adminHeaders(),
         });
         const data = await res.json();
@@ -814,6 +848,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
           `/api/admin/snapshots/${encodeURIComponent(pendingSnapConfirm.snap.id)}/restore-partial`,
           {
             method: "POST",
+            credentials: "include",
             headers: adminHeaders(true),
             body: JSON.stringify({ sections: partialSections }),
           }
@@ -829,6 +864,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       } else {
         const res = await fetch(`/api/admin/snapshots/${encodeURIComponent(pendingSnapConfirm.snap.id)}`, {
           method: "DELETE",
+          credentials: "include",
           headers: adminHeaders(),
         });
         const data = await res.json();
@@ -849,6 +885,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     try {
       const res = await fetch("/api/sync/broadcast", {
         method: "POST",
+        credentials: "include",
         headers: adminHeaders(),
       });
       const data = await res.json();
@@ -856,7 +893,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         if (data.metrics) setMetrics(data.metrics);
         showBanner(`تم بث إشارة المزامنة الفورية إلى ${data.delivered} جهاز متصل بنجاح.`, "success");
         onSyncTrigger?.();
-      } else if (res.status === 403) {
+      } else if (res.status === 401 || res.status === 403) {
         setNeedsUnlock(true);
       }
     } catch {
@@ -1049,7 +1086,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-200 pb-5">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span className="font-semibold text-slate-800">حصرية للأدمن فقط (Jamal Asiri · 32726)</span>
+              <span className="font-semibold text-slate-800">
+                حصرية للأدمن فقط ({controls.adminDisplayName || "Jamal Asiri"} · 32726)
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums" dir="ltr">الأدمن: {controls.adminPhone}</span>
               <span aria-hidden="true">·</span>
@@ -1270,6 +1309,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             mode="screens"
             adminToken={adminToken}
             staffList={staffList}
+            onAuthExpired={() => setNeedsUnlock(true)}
             onPolicySaved={() => {
               void fetchAllAdminData();
               onSyncTrigger?.();
@@ -1282,6 +1322,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         {section === "security" && (
           <AdminSecurityVisitsPanel
             adminToken={adminToken}
+            onAuthExpired={() => setNeedsUnlock(true)}
             onShowBanner={(msg, tone) => showBanner(msg, tone || "info")}
           />
         )}
@@ -1291,6 +1332,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             mode="ops"
             adminToken={adminToken}
             staffList={staffList}
+            onAuthExpired={() => setNeedsUnlock(true)}
             onPolicySaved={() => {
               void fetchAllAdminData();
               onSyncTrigger?.();
@@ -1305,8 +1347,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             adminToken={adminToken}
             controls={controls}
             deletedArchive={deletedArchive}
+            onAuthExpired={() => setNeedsUnlock(true)}
             onControlsSaved={(next) => {
-              setControls(next);
+              setControls({ ...DEFAULT_CONTROLS, ...next });
               onSyncTrigger?.();
             }}
             onArchiveUpdated={(next) => {

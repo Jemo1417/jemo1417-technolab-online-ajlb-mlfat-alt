@@ -11,6 +11,7 @@ import {
   detectFriendlyDeviceName,
   getOrCreateDeviceId,
   getSessionAuthHeaders,
+  readStoredSessionToken,
   savePersistentSession,
   type ActiveAuthSnapshot,
   type PersistentSessionPayload,
@@ -145,12 +146,54 @@ export async function checkGoogleGateStatus(startVisit = true): Promise<GateChec
       gate: nextGate,
     };
   } catch {
-    // Offline fallback if device already passed Google Gate previously
-    if (stored?.gateToken || stored?.googleEmail) {
+    // Offline fallback ONLY if this device genuinely completed the Google Gate before (has gateToken)
+    if (stored?.gateToken) {
       return { allowed: true, trustedDevice: true, gate: stored };
     }
     return { allowed: false, trustedDevice: false };
   }
+}
+
+function setPendingGateRedirectFlag(): void {
+  const payload = JSON.stringify({ ts: Date.now() });
+  try {
+    window.sessionStorage.setItem(PENDING_GATE_REDIRECT_KEY, payload);
+  } catch {}
+  try {
+    getLocalStorageSafe()?.setItem(PENDING_GATE_REDIRECT_KEY, payload);
+  } catch {}
+}
+
+function readAndClearPendingGateRedirectFlag(): boolean {
+  let found = false;
+  const maxAgeMs = 10 * 60 * 1000;
+  for (const store of [
+    (() => {
+      try {
+        return window.sessionStorage;
+      } catch {
+        return null;
+      }
+    })(),
+    getLocalStorageSafe(),
+  ]) {
+    if (!store) continue;
+    try {
+      const raw = store.getItem(PENDING_GATE_REDIRECT_KEY);
+      if (raw) {
+        store.removeItem(PENDING_GATE_REDIRECT_KEY);
+        if (raw === "1") {
+          found = true;
+        } else {
+          const parsed = JSON.parse(raw) as { ts?: number };
+          if (typeof parsed?.ts === "number" && Date.now() - parsed.ts <= maxAgeMs) {
+            found = true;
+          }
+        }
+      }
+    } catch {}
+  }
+  return found;
 }
 
 async function exchangeGoogleGateToken(idToken: string): Promise<GateCheckResult> {
@@ -175,7 +218,13 @@ async function exchangeGoogleGateToken(idToken: string): Promise<GateCheckResult
       googleName?: string;
       googlePicture?: string;
       isOwnerAdmin?: boolean;
+      adminBypass?: boolean;
       matchedEmpId?: string;
+      token?: string;
+      adminToken?: string;
+      refreshToken?: string;
+      emp_id?: string;
+      user?: PersistentSessionPayload["user"];
       error?: string;
     };
     if (!res.ok || !data.success || !data.allowed) {
@@ -191,16 +240,33 @@ async function exchangeGoogleGateToken(idToken: string): Promise<GateCheckResult
       googleEmail: data.googleEmail || "",
       googleName: data.googleName || "",
       googlePicture: data.googlePicture || "",
-      adminBypass: Boolean(data.isOwnerAdmin),
-      empId: data.matchedEmpId || "",
+      adminBypass: Boolean(data.isOwnerAdmin || data.adminBypass),
+      empId: data.matchedEmpId || data.emp_id || "",
       visitId: data.visitId || "",
     };
     saveStoredGoogleGate(info);
+    let adminSession: GateCheckResult["adminSession"] = undefined;
+    if (data.isOwnerAdmin && data.emp_id && data.token) {
+      const snapshot = savePersistentSession({
+        emp_id: data.emp_id,
+        token: data.token,
+        adminToken: data.adminToken,
+        refreshToken: data.refreshToken,
+        provider: "google",
+        user: data.user,
+      });
+      adminSession = {
+        snapshot,
+        token: data.token,
+        adminToken: data.adminToken || "",
+      };
+    }
     return {
       allowed: true,
       trustedDevice: true,
-      adminBypass: Boolean(data.isOwnerAdmin),
+      adminBypass: Boolean(data.isOwnerAdmin || data.adminBypass),
       gate: info,
+      ...(adminSession ? { adminSession } : {}),
     };
   } catch {
     return {
@@ -224,9 +290,7 @@ export async function startGoogleGateSignIn(): Promise<GateCheckResult> {
     return await exchangeGoogleGateToken(idToken);
   } catch (err) {
     if (isPopupFallbackError(err)) {
-      try {
-        window.sessionStorage.setItem(PENDING_GATE_REDIRECT_KEY, "1");
-      } catch {}
+      setPendingGateRedirectFlag();
       await signInWithRedirect(firebaseAuth, provider);
       return { allowed: false, trustedDevice: false, redirecting: true };
     }
@@ -243,14 +307,9 @@ export async function startGoogleGateSignIn(): Promise<GateCheckResult> {
 }
 
 export async function consumePendingGateRedirect(): Promise<GateCheckResult | null> {
-  let pending = false;
-  try {
-    pending = window.sessionStorage.getItem(PENDING_GATE_REDIRECT_KEY) === "1";
-    if (!pending) return null;
-    window.sessionStorage.removeItem(PENDING_GATE_REDIRECT_KEY);
-  } catch {
-    return null;
-  }
+  const pending = readAndClearPendingGateRedirectFlag();
+  const hasStoredGate = Boolean(readStoredGoogleGate()?.gateToken);
+  if (!pending && hasStoredGate) return null;
   try {
     const result = await getRedirectResult(firebaseAuth);
     if (!result?.user) return null;
@@ -371,10 +430,12 @@ export async function pingActiveVisit(params: {
 export function sendVisitEndBeacon(visitId: string): void {
   if (!visitId || typeof navigator === "undefined" || typeof navigator.sendBeacon !== "function") return;
   const gate = readStoredGoogleGate();
+  const sessionToken = readStoredSessionToken();
   try {
     const payload = JSON.stringify({
       visitId,
       gateToken: gate?.gateToken || "",
+      ...(sessionToken ? { sessionToken } : {}),
       ended: true,
     });
     const blob = new Blob([payload], { type: "application/json" });

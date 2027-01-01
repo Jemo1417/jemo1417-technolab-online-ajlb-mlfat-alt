@@ -414,6 +414,7 @@ export const SettingsPanel: React.FC = () => {
         </div>
 
         {/* Saved Mobile Devices & Linked Apple/Google Accounts */}
+        <AdminPublicDisplayNameCard />
         <SavedDevicesAndOAuthSection />
 
         {/* Action Buttons Bar */}
@@ -454,6 +455,98 @@ interface LinkedProviderItem {
   provider: "google" | "apple";
   email: string;
   linkedAt: string;
+}
+
+function AdminPublicDisplayNameCard() {
+  const authSnapshot = readStoredAuthSnapshot();
+  const [displayName, setDisplayName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    if (!authSnapshot.isJamalAdmin) return;
+    let active = true;
+    fetch("/api/admin/controls", {
+      credentials: "include",
+      headers: getSessionAuthHeaders(),
+      cache: "no-store",
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.controls?.adminDisplayName) return;
+        setDisplayName(String(data.controls.adminDisplayName));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [authSnapshot.isJamalAdmin]);
+
+  if (!authSnapshot.isJamalAdmin) return null;
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = displayName.trim();
+    if (!trimmed) return;
+    setSaving(true);
+    setMsg("");
+    try {
+      const res = await fetch("/api/admin/controls", {
+        method: "POST",
+        credentials: "include",
+        headers: getSessionAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ adminDisplayName: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setDisplayName(data.controls?.adminDisplayName || trimmed);
+        setMsg("✓ تم تحديث الاسم الظاهر للجميع في الواتساب والدعم والنظام.");
+      } else {
+        setMsg(data.error || "تعذر حفظ الاسم.");
+      }
+    } catch {
+      setMsg("تعذر الاتصال بالخادم.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSave}
+      className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-sky-200 dark:border-sky-800/70 space-y-3"
+    >
+      <div>
+        <h3 className="text-sm font-black text-slate-900 dark:text-slate-100">
+          الاسم الظاهر للجميع (تواصل الواتساب والدعم)
+        </h3>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          يظهر هذا الاسم في رسائل واتساب السريعة، نافذة الدعم، التوقيع الرسمي، والتقارير الصادرة.
+        </p>
+      </div>
+      <div className="flex flex-col sm:flex-row gap-2">
+        <input
+          type="text"
+          maxLength={80}
+          value={displayName}
+          onChange={(e) => setDisplayName(e.target.value)}
+          placeholder="مثال: أ. جمال عسيري"
+          aria-label="الاسم الظاهر للجميع"
+          className="flex-1 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+        />
+        <button
+          type="submit"
+          disabled={saving || !displayName.trim()}
+          className="px-5 h-10 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black cursor-pointer disabled:opacity-60 whitespace-nowrap"
+        >
+          {saving ? "جاري الحفظ..." : "حفظ الاسم"}
+        </button>
+      </div>
+      {msg && (
+        <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">{msg}</p>
+      )}
+    </form>
+  );
 }
 
 function SavedDevicesAndOAuthSection() {

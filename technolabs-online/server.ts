@@ -1170,12 +1170,36 @@ async function startServer() {
 
   app.get("/api/auth/me", requireSession, (req, res) => {
     const sess = (req as AuthedRequest).authSession!;
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const controls = normalizeAdminControls(master.adminControls);
+    const staffList = Array.isArray(master.staff) ? (master.staff as StaffMemberRecord[]) : [];
+    const matched = staffList.find((s) => String(s.emp_id || "").trim() === sess.empId);
+    const isAdmin = Boolean(sess.isAdmin || sess.empId === DEFAULT_ADMIN_EMP_ID);
+    const role = isAdmin ? "admin" : matched?.role || sess.role || "staff";
+    const userName = isAdmin
+      ? controls.adminDisplayName
+      : String(matched?.name || sess.empId);
+    const token = createUserSessionToken(sess.empId, role, ADMIN_TOKEN_SECRET);
+    const adminToken = isAdmin
+      ? createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET)
+      : undefined;
+    setSessionCookies(res, req, { sessionToken: token, adminToken });
     return res.json({
       success: true,
       authenticated: true,
       emp_id: sess.empId,
-      role: sess.role,
-      isAdmin: sess.isAdmin,
+      role,
+      isAdmin,
+      token,
+      ...(adminToken ? { adminToken } : {}),
+      user: {
+        emp_id: sess.empId,
+        name: userName,
+        role,
+        section: String(matched?.section || (isAdmin ? "QUALITY" : "")),
+        permissions: Array.isArray(matched?.permissions) ? matched.permissions : [],
+      },
     });
   });
 
@@ -1342,19 +1366,29 @@ async function startServer() {
     res.setHeader("Cache-Control", "no-store");
     const verified = extractSession(req);
     const db = readStoredDatabase();
+    const controls = normalizeAdminControls(db.master_state?.adminControls);
+    const adminDisplayName = controls.adminDisplayName;
     if (!verified.valid || !verified.empId) {
-      const guestEffective = resolveEffectiveUserAccess(db.master_state?.accessGovernance, null);
+      const guestEffective = resolveEffectiveUserAccess(
+        db.master_state?.accessGovernance,
+        null,
+        adminDisplayName
+      );
       return res.json({ success: true, effective: guestEffective });
     }
     const staffList = Array.isArray(db.master_state?.staff)
       ? (db.master_state?.staff as StaffMemberRecord[])
       : [];
     const matched = staffList.find((s) => String(s.emp_id || "").trim() === verified.empId);
-    const effective = resolveEffectiveUserAccess(db.master_state?.accessGovernance, {
-      emp_id: verified.empId,
-      role: matched?.role || verified.role || "staff",
-      section: matched?.section || "",
-    });
+    const effective = resolveEffectiveUserAccess(
+      db.master_state?.accessGovernance,
+      {
+        emp_id: verified.empId,
+        role: matched?.role || verified.role || "staff",
+        section: matched?.section || "",
+      },
+      adminDisplayName
+    );
     return res.json({ success: true, effective });
   });
 
@@ -1717,14 +1751,16 @@ async function startServer() {
       ? (db.master_state.staff as StaffMemberRecord[])
       : [];
     const nextStaff = currentStaff.map((s) =>
-      String(s.emp_id).trim() === DEFAULT_ADMIN_EMP_ID ? { ...s, phone: nextControls.adminPhone } : s
+      String(s.emp_id).trim() === DEFAULT_ADMIN_EMP_ID
+        ? { ...s, name: nextControls.adminDisplayName, phone: nextControls.adminPhone }
+        : s
     );
 
     const existingLogs = Array.isArray(db.master_state.auditLogs) ? db.master_state.auditLogs : [];
     const nextLogs = [
       {
-        user: "Jamal Asiri (32726) [ADMIN]",
-        action: `تحديث إعدادات التحكم الشامل وأرقام التواصل (الأدمن: ${nextControls.adminPhone} · المختبر: ${nextControls.labPhone})`,
+        user: `${nextControls.adminDisplayName} (32726) [ADMIN]`,
+        action: `تحديث إعدادات التواصل والاسم العام (${nextControls.adminDisplayName} · الأدمن: ${nextControls.adminPhone} · المختبر: ${nextControls.labPhone})`,
         time: new Date().toLocaleString("en-GB"),
       },
       ...existingLogs.slice(0, 299),
@@ -1734,6 +1770,7 @@ async function startServer() {
       {
         ...db.master_state,
         staff: nextStaff,
+        adminDisplayName: nextControls.adminDisplayName,
         adminPhone: nextControls.adminPhone,
         labPhone: nextControls.labPhone,
         waTargetPhone: primaryTarget,
@@ -1824,7 +1861,7 @@ async function startServer() {
     const title = String(req.body?.title || "تنبيه إداري من TechnoLabs Pro").trim();
     const message = String(
       req.body?.message ||
-        `رسالة مباشرة من لوحة تحكم الأدمن (جمال عسيري - 32726)\nجوال الأدمن: ${controls.adminPhone}\nجوال المختبر: ${controls.labPhone}`
+        `رسالة مباشرة من لوحة تحكم الإدارة (${controls.adminDisplayName} - 32726)\nجوال الأدمن: ${controls.adminPhone}\nجوال المختبر: ${controls.labPhone}`
     ).trim();
 
     const phones: Array<{ label: string; phone: string }> = [];
@@ -2054,6 +2091,7 @@ async function startServer() {
     const tone = req.body?.tone === "warning" || req.body?.tone === "urgent" ? req.body.tone : "info";
     const requireAck = Boolean(req.body?.requireAck);
 
+    const existingControls = normalizeAdminControls(db.master_state.adminControls);
     gov.broadcast = msg
       ? {
           id: `bc_${Date.now()}`,
@@ -2061,13 +2099,12 @@ async function startServer() {
           tone,
           requireAck,
           createdAt: new Date().toISOString(),
-          createdBy: "Jamal Asiri (32726)",
+          createdBy: `${existingControls.adminDisplayName} (32726)`,
           acknowledgedBy: [],
         }
       : null;
     gov.updatedAt = new Date().toISOString();
 
-    const existingControls = normalizeAdminControls(db.master_state.adminControls);
     const syncedControls = {
       ...existingControls,
       globalAnnouncement: msg,
@@ -2174,7 +2211,32 @@ async function startServer() {
     const nowIso = new Date(nowMs).toISOString();
     const deviceId = String(req.body?.deviceId || "").trim().slice(0, 80);
     const deviceName = String(req.body?.deviceName || "متصفح ويب").trim().slice(0, 80);
-    const isOwnerAdmin = Boolean(identity.emailVerified && identity.email === defaultOwnerEmail);
+    const controls = normalizeAdminControls(master.adminControls);
+    const ownerEmails = new Set<string>(
+      String(process.env.ADMIN_OWNER_EMAIL || defaultOwnerEmail)
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e && e.includes("@"))
+    );
+    ownerEmails.add(defaultOwnerEmail.toLowerCase());
+    if (Array.isArray(master.staff)) {
+      const adminStaff = (master.staff as StaffMemberRecord[]).find(
+        (s) => String(s?.emp_id || "").trim() === DEFAULT_ADMIN_EMP_ID
+      );
+      const adminEmail = String(adminStaff?.email || "").trim().toLowerCase();
+      if (adminEmail && adminEmail !== "-" && adminEmail.includes("@")) ownerEmails.add(adminEmail);
+    }
+    if (master._oauthLinks && typeof master._oauthLinks === "object") {
+      for (const link of Object.values(master._oauthLinks as Record<string, { empId?: string; email?: string }>)) {
+        if (link?.empId === DEFAULT_ADMIN_EMP_ID && link.email) {
+          const clean = String(link.email).trim().toLowerCase();
+          if (clean.includes("@")) ownerEmails.add(clean);
+        }
+      }
+    }
+    const isOwnerAdmin = Boolean(
+      identity.emailVerified && ownerEmails.has(String(identity.email).trim().toLowerCase())
+    );
     const matched = findStaffByIdentifierExpress(master, identity.email);
     const matchedEmpId = isOwnerAdmin ? DEFAULT_ADMIN_EMP_ID : matched?.empId || "";
 
@@ -2201,21 +2263,47 @@ async function startServer() {
       googleEmail: identity.email,
       googleName: identity.name || identity.email,
       empId: matchedEmpId,
-      empName: String(matched?.member?.name || (isOwnerAdmin ? "Jamal Asiri" : "")),
+      empName: String(matched?.member?.name || (isOwnerAdmin ? controls.adminDisplayName : "")),
       deviceId,
       deviceName,
       userAgent: String(req.headers["user-agent"] || ""),
       authMethod: isOwnerAdmin ? "admin_bypass" : "google_gate",
       nowMs,
     });
-    saveMasterState(
-      {
-        ...master,
-        _trustedGoogleDevices: [gateRecord, ...prev].slice(0, MAX_TRUSTED_GOOGLE_DEVICES),
-        _visitLogs: createdVisit.nextVisits,
-      },
-      { trustedAdmin: true }
-    );
+    let nextState: Record<string, unknown> = {
+      ...master,
+      _trustedGoogleDevices: [gateRecord, ...prev].slice(0, MAX_TRUSTED_GOOGLE_DEVICES),
+      _visitLogs: createdVisit.nextVisits,
+    };
+    let adminSessionExtras: Record<string, unknown> = {};
+    if (isOwnerAdmin) {
+      const issued = issueDeviceSession(master._deviceSessions, {
+        empId: DEFAULT_ADMIN_EMP_ID,
+        role: "admin",
+        provider: "google",
+        deviceId,
+        deviceName,
+        userAgent: String(req.headers["user-agent"] || ""),
+      });
+      nextState = { ...nextState, _deviceSessions: issued.nextSessions };
+      const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+      const adminToken = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
+      setSessionCookies(res, req, { sessionToken, adminToken, refreshToken: issued.refreshToken });
+      adminSessionExtras = {
+        token: sessionToken,
+        adminToken,
+        refreshToken: issued.refreshToken,
+        emp_id: DEFAULT_ADMIN_EMP_ID,
+        user: {
+          emp_id: DEFAULT_ADMIN_EMP_ID,
+          name: controls.adminDisplayName,
+          role: "admin",
+          section: "QUALITY",
+          permissions: [],
+        },
+      };
+    }
+    saveMasterState(nextState, { trustedAdmin: true });
     setGoogleGateCookie(res, req, gateToken);
     return res.json({
       success: true,
@@ -2227,7 +2315,9 @@ async function startServer() {
       googleName: gateRecord.googleName,
       googlePicture: gateRecord.googlePicture || "",
       isOwnerAdmin,
+      adminBypass: isOwnerAdmin,
       matchedEmpId,
+      ...adminSessionExtras,
     });
   });
 
@@ -2348,6 +2438,9 @@ async function startServer() {
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     const db = readStoredDatabase();
     const master = (db.master_state || {}) as Record<string, unknown>;
+    if (!req.headers["x-session-token"] && typeof body.sessionToken === "string" && body.sessionToken.trim()) {
+      req.headers["x-session-token"] = body.sessionToken.trim();
+    }
     const sess = extractSession(req);
     const gate = await resolveTrustedGoogleDeviceExpress(master, req, typeof body.gateToken === "string" ? body.gateToken : undefined);
     if (!sess.valid && !gate) return res.status(401).json({ success: false, error: "غير مصرح." });

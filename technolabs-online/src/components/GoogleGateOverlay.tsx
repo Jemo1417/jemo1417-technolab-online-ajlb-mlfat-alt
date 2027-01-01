@@ -56,7 +56,7 @@ export function GoogleGateOverlay({ onAllowed }: GoogleGateOverlayProps) {
             />
           </div>
           <div>
-            <h1 className="text-xl font-black tracking-tight">بوابة الأمان — TechnoLabs</h1>
+            <h1 className="text-xl font-black tracking-tight">تسجيل الدخول — TechnoLabs</h1>
             <p className="text-xs text-sky-100/90 mt-1 font-semibold">
               مستشفى الحياة أبها • نظام المختبر وبنك الدم
             </p>
@@ -83,7 +83,7 @@ export function GoogleGateOverlay({ onAllowed }: GoogleGateOverlayProps) {
           <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-start gap-2.5">
             <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 leading-relaxed">
-              سجّل دخولك بحساب <strong>Google</strong> مرة واحدة فقط لحماية النظام وتوثيق الزيارات. سيتم{" "}
+              سجّل دخولك بحساب <strong>Google</strong> مرة واحدة فقط لتأمين حسابك ومزامنة بياناتك. سيتم{" "}
               <strong>حفظ هذا الجهاز</strong> تلقائياً ولن يُطلب منك تسجيل الدخول بالإيميل مرة أخرى.
             </p>
           </div>
@@ -118,7 +118,7 @@ export function GoogleGateOverlay({ onAllowed }: GoogleGateOverlayProps) {
 
           <div className="flex items-center justify-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span>حماية متقدمة • تسجيل مدة الزيارات • تحقق ثنائي 2FA</span>
+            <span>تسجيل دخول آمن • حفظ الجهاز تلقائياً • تحقق ثنائي 2FA</span>
           </div>
 
           {/* Collapsible Admin Bypass */}

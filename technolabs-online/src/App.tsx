@@ -18,6 +18,7 @@ import {
 import { CheckCircle2, Loader2, Lock, LogIn, MessageSquare, ShieldAlert } from "lucide-react";
 import { EmployeeAuthModal } from "./components/EmployeeAuthModal";
 import { GoogleGateOverlay } from "./components/GoogleGateOverlay";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import {
   checkGoogleGateStatus,
   consumePendingGateRedirect,
@@ -144,7 +145,7 @@ function AppShell() {
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [pendingOAuthLink, setPendingOAuthLink] = useState<OAuthExchangeResult | null>(null);
   const [gateChecked, setGateChecked] = useState<boolean>(false);
-  const [gateAllowed, setGateAllowed] = useState<boolean>(() => readStoredAuthSnapshot().isJamalAdmin);
+  const [gateAllowed, setGateAllowed] = useState<boolean>(false);
   const [gateInfo, setGateInfo] = useState<StoredGoogleGateInfo | null>(null);
   const [effectiveAccess, setEffectiveAccess] = useState<EffectiveUserAccess | null>(null);
   const [ackingBroadcast, setAckingBroadcast] = useState(false);
@@ -292,7 +293,18 @@ function AppShell() {
         setGateInfo(gateRedirect.gate);
         setGateAllowed(true);
         setGateChecked(true);
-        setAuthModalOpen(true);
+        if (gateRedirect.adminSession) {
+          setAuthUser(gateRedirect.adminSession.snapshot);
+          setAdminToken(gateRedirect.adminSession.adminToken);
+          setAuthModalOpen(false);
+          pushSessionToIframe(
+            gateRedirect.adminSession.snapshot,
+            gateRedirect.adminSession.token,
+            gateRedirect.adminSession.adminToken
+          );
+        } else {
+          setAuthModalOpen(true);
+        }
         return;
       }
 
@@ -329,7 +341,7 @@ function AppShell() {
         pushSessionToIframe(restored.snapshot, restored.token, restored.adminToken);
       }
 
-      if (restored.snapshot.isJamalAdmin || gateRes.allowed) {
+      if ((restored.restored && restored.snapshot.isJamalAdmin) || gateRes.allowed) {
         setGateAllowed(true);
         if (gateRes.gate) setGateInfo(gateRes.gate);
         if (!restored.restored || !restored.snapshot.authenticated) {
@@ -367,13 +379,25 @@ function AppShell() {
     }, 45_000);
 
     const onEnd = () => sendVisitEndBeacon(visitId);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void pingActiveVisit({
+          visitId,
+          empId: authUserRef.current.emp_id,
+          empName: authUserRef.current.name,
+          activeTab,
+        });
+      }
+    };
     window.addEventListener("pagehide", onEnd);
     window.addEventListener("beforeunload", onEnd);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       window.clearInterval(interval);
       window.removeEventListener("pagehide", onEnd);
       window.removeEventListener("beforeunload", onEnd);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [gateInfo?.visitId, authUser.emp_id, authUser.name, activeTab]);
 
@@ -945,7 +969,7 @@ function AppShell() {
         className="min-h-[100dvh] flex flex-col items-center justify-center gap-3 bg-slate-950 text-white"
       >
         <Loader2 className="w-8 h-8 text-sky-400 animate-spin" aria-hidden="true" />
-        <p className="text-sm font-bold text-slate-200">جاري التحقق من بوابة الأمان والجهاز...</p>
+        <p className="text-sm font-bold text-slate-200">جاري تحميل النظام...</p>
       </div>
     );
   }
@@ -1173,7 +1197,7 @@ function AppShell() {
             </h1>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               {effectiveAccess?.suspended
-                ? "تم إيقاف صلاحية الدخول لهذا الحساب من قِبل مدير المختبر. يرجى التواصل مع الإدارة."
+                ? `تم إيقاف صلاحية الدخول لهذا الحساب من قِبل مدير المختبر. يرجى التواصل مع الإدارة (${effectiveAccess?.adminDisplayName || "Jamal Asiri"}).`
                 : effectiveAccess?.maintenanceMessage}
             </p>
             <button
@@ -1289,21 +1313,24 @@ function AppShell() {
 
           {activeTab === "adminDrive" && isAdminAuthorized && (
             <div className="flex-1 flex flex-col pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-0">
-              <Suspense fallback={<WorkspaceSuspenseFallback />}>
-                <AdminCommandCenter
-                  adminToken={adminToken}
-                  currentUserEmpId={authUser.emp_id}
-                  onAdminTokenRefreshed={(nextToken) => {
-                    setAdminToken(nextToken);
-                    try {
-                      window.sessionStorage.setItem("technolab_admin_token_v1", nextToken);
-                    } catch {}
-                  }}
-                  onJumpToLabTab={jumpToLabInnerTab}
-                  onOpenDevOps={() => selectWorkspaceTab("devops")}
-                  onSyncTrigger={triggerLabCloudPull}
-                />
-              </Suspense>
+              <AppErrorBoundary sectionLabel="مركز الأدمن">
+                <Suspense fallback={<WorkspaceSuspenseFallback />}>
+                  <AdminCommandCenter
+                    adminToken={adminToken}
+                    currentUserEmpId={authUser.emp_id}
+                    onAdminTokenRefreshed={(nextToken) => {
+                      setAdminToken(nextToken);
+                      try {
+                        window.sessionStorage.setItem("technolab_admin_token_v1", nextToken);
+                        window.localStorage.setItem("technolab_admin_token_v1", nextToken);
+                      } catch {}
+                    }}
+                    onJumpToLabTab={jumpToLabInnerTab}
+                    onOpenDevOps={() => selectWorkspaceTab("devops")}
+                    onSyncTrigger={triggerLabCloudPull}
+                  />
+                </Suspense>
+              </AppErrorBoundary>
             </div>
           )}
 

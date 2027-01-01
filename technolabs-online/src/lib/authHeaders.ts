@@ -251,21 +251,44 @@ export async function restoreOrRefreshSession(): Promise<{
         emp_id?: string;
         role?: string;
         isAdmin?: boolean;
+        token?: string;
+        adminToken?: string;
+        user?: {
+          emp_id?: string;
+          name?: string;
+          role?: string;
+          section?: string;
+          permissions?: string[];
+        };
       };
       if (meData.authenticated && meData.emp_id) {
-        const snapshot: ActiveAuthSnapshot = {
-          authenticated: true,
+        const isAdmin = Boolean(meData.isAdmin || meData.emp_id === "32726");
+        const resolvedName =
+          meData.user?.name ||
+          (storedSnapshot.emp_id === meData.emp_id && storedSnapshot.name
+            ? storedSnapshot.name
+            : meData.emp_id);
+        const resolvedRole = meData.user?.role || meData.role || storedSnapshot.role || (isAdmin ? "admin" : "staff");
+        const freshToken = meData.token || storedToken;
+        const freshAdminToken = isAdmin ? meData.adminToken || storedAdminToken : "";
+        const snapshot = savePersistentSession({
           emp_id: meData.emp_id,
-          name: storedSnapshot.emp_id === meData.emp_id && storedSnapshot.name ? storedSnapshot.name : meData.emp_id,
-          role: meData.role || storedSnapshot.role || "staff",
-          isJamalAdmin: Boolean(meData.isAdmin || meData.emp_id === "32726"),
-          provider: storedSnapshot.provider,
-        };
+          token: freshToken,
+          adminToken: freshAdminToken || undefined,
+          provider: storedSnapshot.provider || "password",
+          user: {
+            emp_id: meData.emp_id,
+            name: resolvedName,
+            role: resolvedRole,
+            section: meData.user?.section,
+            permissions: meData.user?.permissions,
+          },
+        });
         return {
           restored: true,
           snapshot,
-          token: storedToken,
-          adminToken: snapshot.isJamalAdmin ? storedAdminToken : "",
+          token: freshToken,
+          adminToken: freshAdminToken,
         };
       }
     }

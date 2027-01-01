@@ -189,6 +189,7 @@ export interface EffectiveUserAccess {
   broadcast: LiveBroadcastMessage | null;
   broadcastAcknowledged: boolean;
   policyUpdatedAt: string;
+  adminDisplayName?: string;
 }
 
 const VALID_MODES = new Set<ScreenAccessMode>(["full", "readonly", "hidden"]);
@@ -453,9 +454,11 @@ export function normalizeAccessGovernance(raw: unknown): AccessGovernanceConfig 
 
 export function resolveEffectiveUserAccess(
   rawConfig: unknown,
-  user: { emp_id?: string; role?: string; section?: string } | null
+  user: { emp_id?: string; role?: string; section?: string } | null,
+  adminDisplayName = "Jamal Asiri"
 ): EffectiveUserAccess {
   const config = normalizeAccessGovernance(rawConfig);
+  const safeAdminDisplayName = String(adminDisplayName || "").trim().slice(0, 80) || "Jamal Asiri";
   const empId = String(user?.emp_id || "").trim();
   const isPrimaryAdmin = empId === DEFAULT_ADMIN_EMP_ID;
   const rawRole = String(user?.role || "").trim();
@@ -508,6 +511,7 @@ export function resolveEffectiveUserAccess(
       broadcast: config.broadcast,
       broadcastAcknowledged: true,
       policyUpdatedAt: config.updatedAt,
+      adminDisplayName: safeAdminDisplayName,
     };
   }
 
@@ -615,6 +619,7 @@ export function resolveEffectiveUserAccess(
     broadcast: config.broadcast,
     broadcastAcknowledged,
     policyUpdatedAt: config.updatedAt,
+    adminDisplayName: safeAdminDisplayName,
   };
 }
 

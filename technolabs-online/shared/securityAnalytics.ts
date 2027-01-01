@@ -297,9 +297,12 @@ export function updateVisitEntry(
     empName: params.empName ? String(params.empName).trim().slice(0, 100) : current.empName,
     lastSeenAt: nowIso,
     durationSeconds,
-    active: params.ended ? false : current.active,
+    active: !params.ended,
     ...(params.ended ? { endedAt: nowIso } : {}),
   };
+  if (!params.ended) {
+    delete updated.endedAt;
+  }
 
   const nextVisits = prev.map((v, i) => (i === idx ? updated : v));
   return { updated, nextVisits };

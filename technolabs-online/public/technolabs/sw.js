@@ -1,5 +1,5 @@
-// TechnoLab V10.0 Pro — Full Offline PWA + Real Gemini AI Hub + Executive Charts + Accreditation PDF
-const CACHE_NAME = "technolab-cache-v10.0-pro";
+// TechnoLab V10.1 Pro — Full Offline PWA + Real Gemini AI Hub + Executive Charts + Accreditation PDF
+const CACHE_NAME = "technolab-cache-v10.1-pro";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
