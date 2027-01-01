@@ -30,13 +30,15 @@ export interface EdgeEnv {
   APPLE_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_ID?: string;
   FIREBASE_PROJECT_ID?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM_EMAIL?: string;
   ENVIRONMENT?: string;
 }
 
 export const EDGE_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, X-Admin-Token, X-Session-Token, X-Refresh-Token, If-None-Match",
+    "Content-Type, Authorization, X-Admin-Token, X-Session-Token, X-Refresh-Token, X-Google-Gate-Token, If-None-Match",
   "Access-Control-Expose-Headers": "ETag, X-State-Hash",
   Vary: "Origin",
 };
@@ -54,6 +56,10 @@ export const ADMIN_ONLY_STATE_KEYS = new Set<string>([
   "_tokenVersions",
   "_syncChanges",
   "_stateVersion",
+  "_trustedGoogleDevices",
+  "_visitLogs",
+  "_staff2fa",
+  "_pendingOtps",
   "accessGovernance",
   "adminControls",
   "deletedArchive",
@@ -546,6 +552,111 @@ export function buildSessionCookieList(
   return cookies;
 }
 
+export function buildGoogleGateCookie(
+  request: Request,
+  gateToken?: string,
+  clear = false
+): string {
+  const isHttps = request.url.startsWith("https://");
+  const base = `; HttpOnly; SameSite=Lax; Path=/${isHttps ? "; Secure" : ""}`;
+  if (clear || !gateToken) {
+    return `tl_google_gate=; Max-Age=0${base}`;
+  }
+  return `tl_google_gate=${encodeURIComponent(gateToken)}; Max-Age=31536000${base}`;
+}
+
+export interface EdgeTrustedGoogleDeviceRecord {
+  gateId: string;
+  deviceId: string;
+  deviceName: string;
+  googleSub: string;
+  googleEmail: string;
+  googleName: string;
+  googlePicture?: string;
+  tokenHash: string;
+  empId?: string;
+  adminBypass?: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  revoked: boolean;
+}
+
+export async function resolveTrustedGoogleDeviceEdge(
+  masterState: Record<string, unknown>,
+  request: Request,
+  bodyToken?: string
+): Promise<EdgeTrustedGoogleDeviceRecord | null> {
+  const cookies = parseEdgeCookies(request.headers.get("cookie"));
+  const candidate = String(
+    request.headers.get("x-google-gate-token") ||
+      cookies.tl_google_gate ||
+      bodyToken ||
+      ""
+  ).trim();
+  if (!candidate) return null;
+  const list = Array.isArray(masterState._trustedGoogleDevices)
+    ? (masterState._trustedGoogleDevices as EdgeTrustedGoogleDeviceRecord[])
+    : [];
+  if (list.length === 0) return null;
+  const candidateHash = await computeSha256Hex(candidate);
+  const nowMs = Date.now();
+  for (const rec of list) {
+    if (!rec || rec.revoked || typeof rec.tokenHash !== "string") continue;
+    const expMs = Date.parse(rec.expiresAt);
+    if (!Number.isFinite(expMs) || expMs <= nowMs) continue;
+    if (await timingSafeEqualStr(rec.tokenHash, candidateHash)) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+export async function signPending2faTokenEdge(
+  env: EdgeEnv,
+  empId: string,
+  email: string,
+  visitId = ""
+): Promise<string> {
+  const secret = resolveEdgeSecret(env);
+  if (!secret) throw new Error("ADMIN_SESSION_SECRET must be configured.");
+  const exp = Date.now() + 15 * 60 * 1000;
+  const encodedEmail = btoa(unescape(encodeURIComponent(String(email || "").trim().toLowerCase())))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+  const cleanEmp = String(empId || "").trim();
+  const cleanVisit = String(visitId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  const payload = `2fa.${cleanEmp}.${encodedEmail}.${cleanVisit}.${exp}`;
+  const sig = await hmacSignHex(secret, payload);
+  return `${payload}.${sig}`;
+}
+
+export async function verifyPending2faTokenEdge(
+  env: EdgeEnv,
+  token: string | undefined | null
+): Promise<{ valid: boolean; empId?: string; email?: string; visitId?: string }> {
+  const secret = resolveEdgeSecret(env);
+  if (!secret || !token || typeof token !== "string") return { valid: false };
+  const parts = token.trim().split(".");
+  if (parts.length !== 6 || parts[0] !== "2fa") return { valid: false };
+  const [, empId, encodedEmail, visitId, expStr, providedSig] = parts;
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(empId)) return { valid: false };
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp < Date.now()) return { valid: false };
+  const payload = `2fa.${empId}.${encodedEmail}.${visitId}.${expStr}`;
+  const expectedSig = await hmacSignHex(secret, payload);
+  if (!(await timingSafeEqualStr(providedSig, expectedSig))) return { valid: false };
+  let email = "";
+  try {
+    const padded = encodedEmail.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(encodedEmail.length / 4) * 4, "=");
+    email = decodeURIComponent(escape(atob(padded)));
+  } catch {
+    email = "";
+  }
+  return { valid: true, empId, email, visitId };
+}
+
 export interface EdgeDeviceSessionRecord {
   sessionId: string;
   empId: string;
@@ -835,6 +946,10 @@ export function sanitizeMasterStateEdge(
   delete copy._deviceSessions;
   delete copy._tokenVersions;
   delete copy._syncChanges;
+  delete copy._trustedGoogleDevices;
+  delete copy._visitLogs;
+  delete copy._staff2fa;
+  delete copy._pendingOtps;
   if (!isAdmin) {
     delete copy.deletedArchive;
   } else if (Array.isArray(copy.deletedArchive)) {
@@ -866,7 +981,11 @@ export function stripProtectedEdgePatchKeys(
       k === "_oauthLinks" ||
       k === "_deviceSessions" ||
       k === "_tokenVersions" ||
-      k === "_syncChanges"
+      k === "_syncChanges" ||
+      k === "_trustedGoogleDevices" ||
+      k === "_visitLogs" ||
+      k === "_staff2fa" ||
+      k === "_pendingOtps"
     ) {
       continue;
     }

@@ -43,7 +43,7 @@ export function buildCorsHeaders(
   const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": methods,
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Admin-Token, X-Session-Token, X-Refresh-Token, If-None-Match",
+      "Content-Type, Authorization, X-Admin-Token, X-Session-Token, X-Refresh-Token, X-Google-Gate-Token, If-None-Match",
     "Access-Control-Expose-Headers": "ETag, X-State-Hash",
     Vary: "Origin",
   };

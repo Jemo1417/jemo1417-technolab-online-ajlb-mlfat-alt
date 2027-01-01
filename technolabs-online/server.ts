@@ -69,6 +69,36 @@ import {
   type VerifiedUserSession,
 } from "./server/authSecurity.ts";
 import { verifyOAuthIdToken } from "./shared/oauthVerifier.ts";
+import { computeSha256Hex } from "./shared/sha256Seal.ts";
+import {
+  buildOtpAuthUri,
+  generateBackupCodes,
+  generateNumericOtp,
+  generateTotpSecret,
+  verifyTotpCode,
+} from "./shared/totp.ts";
+import {
+  buildEmailOtpHtml,
+  DEFAULT_RESEND_FROM,
+  sendResendEmail,
+} from "./shared/resendMailer.ts";
+import {
+  buildAdminSecurityOverview,
+  createVisitEntry,
+  DEFAULT_TRUSTED_GATE_TTL_MS,
+  generateOpaqueGateToken,
+  hashOtpWithSalt,
+  maskEmail,
+  MAX_TRUSTED_GOOGLE_DEVICES,
+  OTP_MAX_ATTEMPTS as SECURITY_OTP_MAX_ATTEMPTS,
+  OTP_TTL_MS as SECURITY_OTP_TTL_MS,
+  randomHexId,
+  updateVisitEntry,
+  verifyOtpWithSalt,
+  type PendingOtpRecord,
+  type Staff2FaProfile,
+  type TrustedGoogleDeviceRecord,
+} from "./shared/securityAnalytics.ts";
 import { createApiV2Router } from "./server/apiV2.ts";
 import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
 import {
@@ -312,6 +342,133 @@ async function startServer() {
     }
   };
 
+  const setGoogleGateCookie = (res: express.Response, req: express.Request, gateToken: string) => {
+    res.cookie("tl_google_gate", gateToken, {
+      httpOnly: true,
+      sameSite: "lax" as const,
+      secure: isSecureRequest(req),
+      path: "/",
+      maxAge: 365 * 24 * 60 * 60 * 1000,
+    });
+  };
+
+  const clearGoogleGateCookie = (res: express.Response, req: express.Request) => {
+    res.clearCookie("tl_google_gate", {
+      httpOnly: true,
+      sameSite: "lax" as const,
+      secure: isSecureRequest(req),
+      path: "/",
+    });
+  };
+
+  const resolveTrustedGoogleDeviceExpress = async (
+    masterState: Record<string, unknown>,
+    req: express.Request,
+    bodyToken?: string
+  ): Promise<TrustedGoogleDeviceRecord | null> => {
+    const cookies = parseCookies(req.headers.cookie);
+    const headerTok = typeof req.headers["x-google-gate-token"] === "string" ? req.headers["x-google-gate-token"] : "";
+    const candidate = String(headerTok || cookies.tl_google_gate || bodyToken || "").trim();
+    if (!candidate) return null;
+    const list = Array.isArray(masterState._trustedGoogleDevices)
+      ? (masterState._trustedGoogleDevices as TrustedGoogleDeviceRecord[])
+      : [];
+    const candidateHash = await computeSha256Hex(candidate);
+    const nowMs = Date.now();
+    for (const rec of list) {
+      if (!rec || rec.revoked || typeof rec.tokenHash !== "string") continue;
+      if (Date.parse(rec.expiresAt) <= nowMs) continue;
+      if (rec.tokenHash === candidateHash) return rec;
+    }
+    return null;
+  };
+
+  const signPending2faTokenExpress = (empId: string, email: string, visitId = ""): string => {
+    const exp = Date.now() + 15 * 60 * 1000;
+    const encEmail = Buffer.from(String(email || "").trim().toLowerCase(), "utf8").toString("base64url");
+    const cleanEmp = String(empId || "").trim();
+    const cleanVisit = String(visitId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    const payload = `2fa.${cleanEmp}.${encEmail}.${cleanVisit}.${exp}`;
+    const sig = crypto.createHmac("sha256", ADMIN_TOKEN_SECRET).update(payload).digest("hex");
+    return `${payload}.${sig}`;
+  };
+
+  const verifyPending2faTokenExpress = (
+    token: string | undefined | null
+  ): { valid: boolean; empId?: string; email?: string; visitId?: string } => {
+    if (!token || typeof token !== "string") return { valid: false };
+    const parts = token.trim().split(".");
+    if (parts.length !== 6 || parts[0] !== "2fa") return { valid: false };
+    const [, empId, encEmail, visitId, expStr, sig] = parts;
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || exp < Date.now()) return { valid: false };
+    const payload = `2fa.${empId}.${encEmail}.${visitId}.${expStr}`;
+    const expected = crypto.createHmac("sha256", ADMIN_TOKEN_SECRET).update(payload).digest("hex");
+    if (sig !== expected) return { valid: false };
+    let email = "";
+    try {
+      email = Buffer.from(encEmail, "base64url").toString("utf8");
+    } catch {}
+    return { valid: true, empId, email, visitId };
+  };
+
+  const resendFromEmail = String(process.env.RESEND_FROM_EMAIL || DEFAULT_RESEND_FROM).trim() || DEFAULT_RESEND_FROM;
+  const resendConfigured = Boolean(String(process.env.RESEND_API_KEY || "").trim());
+  const defaultOwnerEmail = String(process.env.ADMIN_OWNER_EMAIL || DEFAULT_OWNER_ADMIN_EMAIL).trim().toLowerCase();
+
+  const resolveStaffEmailExpress = (
+    master: Record<string, unknown>,
+    empId: string,
+    fallbackGateEmail = ""
+  ): string => {
+    if (fallbackGateEmail.trim()) return fallbackGateEmail.trim().toLowerCase();
+    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? master._staff2fa : {}) as Record<string, Staff2FaProfile>;
+    if (profiles[empId]?.linkedGoogleEmail) return String(profiles[empId].linkedGoogleEmail).trim().toLowerCase();
+    const oauthLinks = (master._oauthLinks && typeof master._oauthLinks === "object" ? master._oauthLinks : {}) as Record<string, OAuthLinkRecord>;
+    for (const l of Object.values(oauthLinks)) {
+      if (l?.empId === empId && l.email) return String(l.email).trim().toLowerCase();
+    }
+    const staffList = Array.isArray(master.staff) ? (master.staff as StaffMemberRecord[]) : [];
+    const m = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+    const raw = String((m as Record<string, unknown> | undefined)?.email || "").trim().toLowerCase();
+    if (raw && raw !== "-" && raw.includes("@")) return raw;
+    if (empId === DEFAULT_ADMIN_EMP_ID) return defaultOwnerEmail;
+    return "";
+  };
+
+  const findStaffByIdentifierExpress = (
+    master: Record<string, unknown>,
+    rawIdentifier: string
+  ): { empId: string; member?: Record<string, unknown>; email: string } | null => {
+    const clean = String(rawIdentifier || "").trim();
+    if (!clean) return null;
+    const lower = clean.toLowerCase();
+    const staffList = Array.isArray(master.staff) ? (master.staff as Array<Record<string, unknown>>) : [];
+    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? master._staff2fa : {}) as Record<string, Staff2FaProfile>;
+    const oauthLinks = (master._oauthLinks && typeof master._oauthLinks === "object" ? master._oauthLinks : {}) as Record<string, OAuthLinkRecord>;
+    if (!lower.includes("@")) {
+      const m = staffList.find((s) => String(s.emp_id || "").trim() === clean);
+      if (m || clean === DEFAULT_ADMIN_EMP_ID) return { empId: clean, member: m, email: resolveStaffEmailExpress(master, clean) };
+      return null;
+    }
+    for (const [empId, p] of Object.entries(profiles)) {
+      if (String(p?.linkedGoogleEmail || "").trim().toLowerCase() === lower) {
+        return { empId, member: staffList.find((s) => String(s.emp_id || "").trim() === empId), email: lower };
+      }
+    }
+    for (const l of Object.values(oauthLinks)) {
+      if (l?.empId && String(l.email || "").trim().toLowerCase() === lower) {
+        return { empId: l.empId, member: staffList.find((s) => String(s.emp_id || "").trim() === l.empId), email: lower };
+      }
+    }
+    const sm = staffList.find((s) => String(s.email || "").trim().toLowerCase() === lower && s.email !== "-");
+    if (sm?.emp_id) return { empId: String(sm.emp_id).trim(), member: sm, email: lower };
+    const devices = Array.isArray(master._trustedGoogleDevices) ? (master._trustedGoogleDevices as TrustedGoogleDeviceRecord[]) : [];
+    const dm = devices.find((d) => d?.empId && String(d.googleEmail || "").trim().toLowerCase() === lower);
+    if (dm?.empId) return { empId: dm.empId, member: staffList.find((s) => String(s.emp_id || "").trim() === dm.empId), email: lower };
+    return null;
+  };
+
   const clearSessionCookies = (res: express.Response, req: express.Request) => {
     const baseOpts = {
       httpOnly: true,
@@ -443,7 +600,7 @@ async function startServer() {
   }
 
   // Unified Staff & Admin Authentication Routes
-  app.post("/api/auth/login", (req, res) => {
+  app.post("/api/auth/login", async (req, res) => {
     const empId = String(req.body?.emp_id || "").trim();
     const password = String(req.body?.password || "").trim();
     const rateKey = `login:${getClientIp(req)}:${empId || "empty"}`;
@@ -591,6 +748,75 @@ async function startServer() {
     authRateLimiter.clearKey(rateKey);
     const resolvedRole = matched.role && matched.role !== "admin" ? matched.role : "staff";
     const rememberDevice = req.body?.rememberDevice !== false;
+    const gateDevice = await resolveTrustedGoogleDeviceExpress(
+      masterState,
+      req,
+      typeof req.body?.gateToken === "string" ? req.body.gateToken : undefined
+    );
+    const activeVisitId = String(req.body?.visitId || "").trim();
+    const profiles: Record<string, Staff2FaProfile> =
+      masterState._staff2fa && typeof masterState._staff2fa === "object"
+        ? { ...(masterState._staff2fa as Record<string, Staff2FaProfile>) }
+        : {};
+    const existingProf: Staff2FaProfile = profiles[empId] || {
+      empId,
+      activated: false,
+      emailOtpEnabled: false,
+      totpEnabled: false,
+    };
+    const linkedEmail = resolveStaffEmailExpress(masterState, empId, gateDevice?.googleEmail || "");
+    profiles[empId] = {
+      ...existingProf,
+      ...(linkedEmail ? { linkedGoogleEmail: linkedEmail } : {}),
+      lastLoginAt: new Date().toISOString(),
+      ...(activeVisitId ? { lastVisitId: activeVisitId } : {}),
+    };
+    const nextStaff =
+      linkedEmail && (!(matched as unknown as Record<string, unknown>).email || (matched as unknown as Record<string, unknown>).email === "-")
+        ? staffList.map((s) => (String(s.emp_id || "").trim() === empId ? { ...s, email: linkedEmail } : s))
+        : staffList;
+    const nextTrusted =
+      gateDevice && Array.isArray(masterState._trustedGoogleDevices)
+        ? (masterState._trustedGoogleDevices as TrustedGoogleDeviceRecord[]).map((d) =>
+            d.gateId === gateDevice.gateId ? { ...d, empId, lastSeenAt: new Date().toISOString() } : d
+          )
+        : masterState._trustedGoogleDevices;
+    let nextVisits = masterState._visitLogs;
+    if (activeVisitId) {
+      const upd = updateVisitEntry(masterState._visitLogs, {
+        visitId: activeVisitId,
+        empId,
+        empName: matched.name,
+      });
+      if (upd.updated) nextVisits = upd.nextVisits;
+    }
+
+    if (!profiles[empId].activated) {
+      saveMasterState(
+        {
+          ...masterState,
+          staffPasswords: savedPwds,
+          staff: nextStaff,
+          _staff2fa: profiles,
+          _trustedGoogleDevices: nextTrusted,
+          _visitLogs: nextVisits,
+        },
+        { trustedAdmin: true }
+      );
+      const pending2faToken = signPending2faTokenExpress(empId, linkedEmail, activeVisitId);
+      return res.json({
+        success: false,
+        requires2faActivation: true,
+        pending2faToken,
+        emp_id: empId,
+        name: matched.name,
+        maskedEmail: maskEmail(linkedEmail),
+        hasEmail: Boolean(linkedEmail),
+        totpEnabled: Boolean(profiles[empId].totpEnabled && profiles[empId].totpSecret),
+        resendConfigured,
+      });
+    }
+
     const issued = rememberDevice
       ? issueDeviceSession(masterState._deviceSessions, {
           empId,
@@ -601,12 +827,18 @@ async function startServer() {
           userAgent: String(req.headers["user-agent"] || ""),
         })
       : null;
-    if (issued) {
-      saveMasterState(
-        { ...masterState, staffPasswords: savedPwds, _deviceSessions: issued.nextSessions },
-        { trustedAdmin: true }
-      );
-    }
+    saveMasterState(
+      {
+        ...masterState,
+        staffPasswords: savedPwds,
+        staff: nextStaff,
+        _staff2fa: profiles,
+        _trustedGoogleDevices: nextTrusted,
+        _visitLogs: nextVisits,
+        ...(issued ? { _deviceSessions: issued.nextSessions } : {}),
+      },
+      { trustedAdmin: true }
+    );
     const sessionToken = createUserSessionToken(empId, resolvedRole, ADMIN_TOKEN_SECRET);
     setSessionCookies(res, req, { sessionToken, refreshToken: issued?.refreshToken });
     return res.json({
@@ -615,6 +847,10 @@ async function startServer() {
       ...(issued ? { refreshToken: issued.refreshToken, deviceSessionId: issued.session.sessionId, expiresAt: issued.session.expiresAt } : {}),
       emp_id: empId,
       mustChangePassword: mustChangePassword || effective.forcePasswordChange,
+      activated: true,
+      linkedGoogleEmail: linkedEmail,
+      emailOtpEnabled: Boolean(profiles[empId].emailOtpEnabled),
+      totpEnabled: Boolean(profiles[empId].totpEnabled && profiles[empId].totpSecret),
       user: {
         emp_id: empId,
         name: matched.name,
@@ -1869,6 +2105,501 @@ async function startServer() {
     return res.json({ success: true, broadcast: gov.broadcast, delivered });
   });
 
+  // Pre-App Google Gate, Visit Duration Tracking, Dual-2FA & Recovery Routes (Express Parity)
+  app.get("/api/auth/gate/status", async (req, res) => {
+    const startVisit = req.query.startVisit === "1";
+    const existingVisitId = String(req.query.visitId || "").trim();
+    const sess = extractSession(req);
+    if (sess.valid && sess.isAdmin) {
+      return res.json({
+        success: true,
+        allowed: true,
+        adminBypass: true,
+        trustedDevice: true,
+        googleEmail: defaultOwnerEmail,
+        googleName: "Jamal Asiri (Admin)",
+        empId: DEFAULT_ADMIN_EMP_ID,
+        visitId: existingVisitId,
+      });
+    }
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const gate = await resolveTrustedGoogleDeviceExpress(master, req);
+    if (!gate) return res.json({ success: true, allowed: false, trustedDevice: false });
+
+    let visitId = existingVisitId;
+    if (startVisit && !existingVisitId) {
+      const created = createVisitEntry(master._visitLogs, {
+        googleEmail: gate.googleEmail,
+        googleName: gate.googleName,
+        empId: sess.valid && sess.empId ? sess.empId : gate.empId || "",
+        deviceId: gate.deviceId,
+        deviceName: gate.deviceName,
+        userAgent: String(req.headers["user-agent"] || ""),
+        authMethod: gate.adminBypass ? "admin_bypass" : "trusted_device",
+      });
+      visitId = created.visit.visitId;
+      saveMasterState({ ...master, _visitLogs: created.nextVisits }, { trustedAdmin: true });
+    }
+    return res.json({
+      success: true,
+      allowed: true,
+      trustedDevice: true,
+      adminBypass: Boolean(gate.adminBypass),
+      gateId: gate.gateId,
+      googleEmail: gate.googleEmail,
+      googleName: gate.googleName,
+      googlePicture: gate.googlePicture || "",
+      empId: gate.empId || "",
+      visitId,
+    });
+  });
+
+  app.post("/api/auth/gate/google", async (req, res) => {
+    const idToken = String(req.body?.idToken || "").trim();
+    if (!idToken) return res.status(400).json({ success: false, error: "رمز التحقق من Google مفقود." });
+    const identity = await verifyOAuthIdToken(idToken, {
+      expectedProvider: "google",
+      firebaseProjectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+      googleClientIds: [process.env.GOOGLE_OAUTH_CLIENT_ID || "", firebaseConfig.oAuthClientId].filter(Boolean),
+    });
+    if (!identity.valid || !identity.sub || !identity.email) {
+      return res.status(401).json({ success: false, error: "تعذر التحقق من حساب Google." });
+    }
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const gateToken = generateOpaqueGateToken();
+    const tokenHash = await computeSha256Hex(gateToken);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const deviceId = String(req.body?.deviceId || "").trim().slice(0, 80);
+    const deviceName = String(req.body?.deviceName || "متصفح ويب").trim().slice(0, 80);
+    const isOwnerAdmin = Boolean(identity.emailVerified && identity.email === defaultOwnerEmail);
+    const matched = findStaffByIdentifierExpress(master, identity.email);
+    const matchedEmpId = isOwnerAdmin ? DEFAULT_ADMIN_EMP_ID : matched?.empId || "";
+
+    const gateRecord: TrustedGoogleDeviceRecord = {
+      gateId: randomHexId("gt_"),
+      deviceId,
+      deviceName,
+      googleSub: identity.sub,
+      googleEmail: identity.email,
+      googleName: identity.name || identity.email,
+      googlePicture: identity.picture || "",
+      tokenHash,
+      empId: matchedEmpId,
+      adminBypass: isOwnerAdmin,
+      createdAt: nowIso,
+      lastSeenAt: nowIso,
+      expiresAt: new Date(nowMs + DEFAULT_TRUSTED_GATE_TTL_MS).toISOString(),
+      revoked: false,
+    };
+    const prev = Array.isArray(master._trustedGoogleDevices)
+      ? (master._trustedGoogleDevices as TrustedGoogleDeviceRecord[]).filter((d) => d && !d.revoked)
+      : [];
+    const createdVisit = createVisitEntry(master._visitLogs, {
+      googleEmail: identity.email,
+      googleName: identity.name || identity.email,
+      empId: matchedEmpId,
+      empName: String(matched?.member?.name || (isOwnerAdmin ? "Jamal Asiri" : "")),
+      deviceId,
+      deviceName,
+      userAgent: String(req.headers["user-agent"] || ""),
+      authMethod: isOwnerAdmin ? "admin_bypass" : "google_gate",
+      nowMs,
+    });
+    saveMasterState(
+      {
+        ...master,
+        _trustedGoogleDevices: [gateRecord, ...prev].slice(0, MAX_TRUSTED_GOOGLE_DEVICES),
+        _visitLogs: createdVisit.nextVisits,
+      },
+      { trustedAdmin: true }
+    );
+    setGoogleGateCookie(res, req, gateToken);
+    return res.json({
+      success: true,
+      allowed: true,
+      gateToken,
+      gateId: gateRecord.gateId,
+      visitId: createdVisit.visit.visitId,
+      googleEmail: gateRecord.googleEmail,
+      googleName: gateRecord.googleName,
+      googlePicture: gateRecord.googlePicture || "",
+      isOwnerAdmin,
+      matchedEmpId,
+    });
+  });
+
+  app.post("/api/auth/gate/admin-bypass", async (req, res) => {
+    const rateKey = `gate_admin:${getClientIp(req)}`;
+    const lock = authRateLimiter.isLocked(rateKey);
+    if (lock.locked) return res.status(429).json({ success: false, error: "تم قفل المحاولات مؤقتاً." });
+    const password = String(req.body?.password || "").trim();
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    if (!verifyAdminPassword(master, DEFAULT_ADMIN_EMP_ID, password, process.env)) {
+      authRateLimiter.checkAndRecordFailure(rateKey, 5, 15 * 60 * 1000);
+      return res.status(401).json({ success: false, error: "كلمة مرور مدير النظام غير صحيحة." });
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const gateToken = generateOpaqueGateToken();
+    const tokenHash = await computeSha256Hex(gateToken);
+    const deviceId = String(req.body?.deviceId || "").trim().slice(0, 80);
+    const deviceName = String(req.body?.deviceName || "جهاز مدير النظام").trim().slice(0, 80);
+    const gateRecord: TrustedGoogleDeviceRecord = {
+      gateId: randomHexId("gt_"),
+      deviceId,
+      deviceName,
+      googleSub: "admin_bypass_32726",
+      googleEmail: defaultOwnerEmail,
+      googleName: "Jamal Asiri (Admin)",
+      tokenHash,
+      empId: DEFAULT_ADMIN_EMP_ID,
+      adminBypass: true,
+      createdAt: nowIso,
+      lastSeenAt: nowIso,
+      expiresAt: new Date(nowMs + DEFAULT_TRUSTED_GATE_TTL_MS).toISOString(),
+      revoked: false,
+    };
+    const prev = Array.isArray(master._trustedGoogleDevices)
+      ? (master._trustedGoogleDevices as TrustedGoogleDeviceRecord[]).filter((d) => d && !d.revoked)
+      : [];
+    const createdVisit = createVisitEntry(master._visitLogs, {
+      googleEmail: defaultOwnerEmail,
+      googleName: "Jamal Asiri (Admin)",
+      empId: DEFAULT_ADMIN_EMP_ID,
+      empName: "Jamal Asiri",
+      deviceId,
+      deviceName,
+      userAgent: String(req.headers["user-agent"] || ""),
+      authMethod: "admin_bypass",
+      nowMs,
+    });
+    const issued = issueDeviceSession(master._deviceSessions, {
+      empId: DEFAULT_ADMIN_EMP_ID,
+      role: "admin",
+      provider: "password",
+      deviceId,
+      deviceName,
+      userAgent: String(req.headers["user-agent"] || ""),
+    });
+    saveMasterState(
+      {
+        ...master,
+        _trustedGoogleDevices: [gateRecord, ...prev].slice(0, MAX_TRUSTED_GOOGLE_DEVICES),
+        _visitLogs: createdVisit.nextVisits,
+        _deviceSessions: issued.nextSessions,
+      },
+      { trustedAdmin: true }
+    );
+    const sessionToken = createUserSessionToken(DEFAULT_ADMIN_EMP_ID, "admin", ADMIN_TOKEN_SECRET);
+    const adminToken = createAdminSessionToken(DEFAULT_ADMIN_EMP_ID, ADMIN_TOKEN_SECRET);
+    setSessionCookies(res, req, { sessionToken, adminToken, refreshToken: issued.refreshToken });
+    setGoogleGateCookie(res, req, gateToken);
+    authRateLimiter.clearKey(rateKey);
+    return res.json({
+      success: true,
+      allowed: true,
+      adminBypass: true,
+      gateToken,
+      gateId: gateRecord.gateId,
+      visitId: createdVisit.visit.visitId,
+      googleEmail: defaultOwnerEmail,
+      googleName: "Jamal Asiri (Admin)",
+      token: sessionToken,
+      adminToken,
+      refreshToken: issued.refreshToken,
+      emp_id: DEFAULT_ADMIN_EMP_ID,
+      user: { emp_id: DEFAULT_ADMIN_EMP_ID, name: "Jamal Asiri", role: "admin", section: "QUALITY", permissions: [] },
+    });
+  });
+
+  app.post("/api/auth/gate/logout", async (req, res) => {
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const gate = await resolveTrustedGoogleDeviceExpress(master, req, typeof req.body?.gateToken === "string" ? req.body.gateToken : undefined);
+    const visitId = String(req.body?.visitId || "").trim();
+    let changed = false;
+    let nextDevices = master._trustedGoogleDevices;
+    let nextVisits = master._visitLogs;
+    if (gate && Array.isArray(master._trustedGoogleDevices)) {
+      nextDevices = (master._trustedGoogleDevices as TrustedGoogleDeviceRecord[]).map((d) =>
+        d.gateId === gate.gateId ? { ...d, revoked: true } : d
+      );
+      changed = true;
+    }
+    if (visitId) {
+      const upd = updateVisitEntry(master._visitLogs, { visitId, ended: true });
+      if (upd.updated) {
+        nextVisits = upd.nextVisits;
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveMasterState({ ...master, _trustedGoogleDevices: nextDevices, _visitLogs: nextVisits }, { trustedAdmin: true });
+    }
+    clearGoogleGateCookie(res, req);
+    return res.json({ success: true });
+  });
+
+  app.post("/api/sessions/visit-ping", async (req, res) => {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const sess = extractSession(req);
+    const gate = await resolveTrustedGoogleDeviceExpress(master, req, typeof body.gateToken === "string" ? body.gateToken : undefined);
+    if (!sess.valid && !gate) return res.status(401).json({ success: false, error: "غير مصرح." });
+
+    const visitId = String(body.visitId || "").trim();
+    const ended = Boolean(body.ended);
+    let durationSeconds = 0;
+    if (visitId) {
+      const upd = updateVisitEntry(master._visitLogs, {
+        visitId,
+        empId: sess.valid && sess.empId ? sess.empId : undefined,
+        empName: sess.valid && sess.empId ? String(body.emp_name || body.name || sess.empId) : undefined,
+        ended,
+      });
+      if (upd.updated) {
+        durationSeconds = upd.updated.durationSeconds;
+        saveMasterState({ ...master, _visitLogs: upd.nextVisits }, { trustedAdmin: true });
+      }
+    }
+    if (sess.valid && sess.empId && !ended) {
+      recordSessionHeartbeat({
+        emp_id: sess.empId,
+        name: String(body.emp_name || body.name || sess.empId),
+        role: sess.role || "staff",
+        activeScreen: String(body.activeTab || body.activeWorkspace || "inventory"),
+        userAgent: String(req.headers["user-agent"] || ""),
+      });
+    }
+    return res.json({ success: true, visitId, durationSeconds, active: !ended });
+  });
+
+  const resolve2faActorExpress = (req: express.Request, body: Record<string, unknown>) => {
+    const pendingTok = String(body.pending2faToken || req.headers["x-2fa-token"] || "").trim();
+    if (pendingTok) {
+      const v = verifyPending2faTokenExpress(pendingTok);
+      if (v.valid && v.empId) return { empId: v.empId, email: v.email || "", visitId: v.visitId || "", isPending: true };
+    }
+    const sess = extractSession(req);
+    if (sess.valid && sess.empId) return { empId: sess.empId, email: "", visitId: String(body.visitId || ""), isPending: false };
+    return null;
+  };
+
+  app.post("/api/auth/2fa/send-email-otp", async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const actor = resolve2faActorExpress(req, body);
+    if (!actor) return res.status(401).json({ success: false, error: "يجب التحقق من كلمة المرور أولاً." });
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const targetEmail = resolveStaffEmailExpress(master, actor.empId, actor.email);
+    if (!targetEmail) return res.status(400).json({ success: false, error: "لا يوجد بريد إلكتروني مرتبط بالحساب." });
+    const otpCode = generateNumericOtp(6);
+    const salt = randomHexId("s_", 8);
+    const hashHex = await hashOtpWithSalt(otpCode, salt);
+    const nowMs = Date.now();
+    const rec: PendingOtpRecord = {
+      id: randomHexId("otp_"),
+      purpose: "first_login",
+      empId: actor.empId,
+      email: targetEmail,
+      salt,
+      hashHex,
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + SECURITY_OTP_TTL_MS,
+      attempts: 0,
+      maxAttempts: SECURITY_OTP_MAX_ATTEMPTS,
+    };
+    const prevOtps = Array.isArray(master._pendingOtps)
+      ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === actor.empId && o.purpose === "first_login"))
+      : [];
+    saveMasterState({ ...master, _pendingOtps: [rec, ...prevOtps].slice(0, 200) }, { trustedAdmin: true });
+    const mail = buildEmailOtpHtml({ recipientName: actor.empId, empId: actor.empId, otpCode, purpose: "first_login", expiresMinutes: 10 });
+    const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: targetEmail, subject: mail.subject, html: mail.html });
+    return res.json({ success: true, sent: sr.sent, resendConfigured: sr.configured, maskedEmail: maskEmail(targetEmail), expiresInSec: 600 });
+  });
+
+  app.post("/api/auth/2fa/totp/setup", (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const actor = resolve2faActorExpress(req, body);
+    if (!actor) return res.status(401).json({ success: false, error: "يجب التحقق من كلمة المرور أولاً." });
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? { ...master._staff2fa } : {}) as Record<string, Staff2FaProfile>;
+    const secret = generateTotpSecret(20);
+    const email = resolveStaffEmailExpress(master, actor.empId, actor.email);
+    const issuer = "TechnoLabs — مستشفى الحياة";
+    const accountLabel = email ? `${actor.empId} (${email})` : actor.empId;
+    profiles[actor.empId] = {
+      ...(profiles[actor.empId] || { empId: actor.empId, activated: false, emailOtpEnabled: false, totpEnabled: false }),
+      pendingTotpSecret: secret,
+      ...(email ? { linkedGoogleEmail: email } : {}),
+    };
+    saveMasterState({ ...master, _staff2fa: profiles }, { trustedAdmin: true });
+    return res.json({ success: true, secret, otpauthUri: buildOtpAuthUri({ issuer, accountLabel, secret }), issuer, accountLabel });
+  });
+
+  app.post("/api/auth/2fa/verify-activation", async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const actor = resolve2faActorExpress(req, body);
+    if (!actor) return res.status(401).json({ success: false, error: "انتهت مهلة التفعيل." });
+    const methodType = body.method === "totp" ? "totp" : "email_otp";
+    const code = String(body.code || "").trim();
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? { ...master._staff2fa } : {}) as Record<string, Staff2FaProfile>;
+    const prof: Staff2FaProfile = profiles[actor.empId] || { empId: actor.empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
+    let backupCodes: string[] | undefined;
+    let nextOtps = master._pendingOtps;
+    const nowIso = new Date().toISOString();
+
+    if (methodType === "email_otp") {
+      const list = Array.isArray(master._pendingOtps) ? [...(master._pendingOtps as PendingOtpRecord[])] : [];
+      const idx = list.findIndex((o) => o && o.empId === actor.empId && o.purpose === "first_login");
+      if (idx < 0 || list[idx].expiresAtMs < Date.now() || !(await verifyOtpWithSalt(code, list[idx].salt, list[idx].hashHex))) {
+        return res.status(401).json({ success: false, error: "رمز التحقق غير صحيح أو منتهي الصلاحية." });
+      }
+      list.splice(idx, 1);
+      nextOtps = list;
+      prof.emailOtpEnabled = true;
+    } else {
+      const secret = prof.pendingTotpSecret || prof.totpSecret || "";
+      if (!secret || !(await verifyTotpCode(secret, code, Date.now(), 1))) {
+        return res.status(401).json({ success: false, error: "رمز تطبيق المصادقة غير صحيح." });
+      }
+      backupCodes = generateBackupCodes(8);
+      const hashes: string[] = [];
+      for (const bc of backupCodes) hashes.push(await computeSha256Hex(bc));
+      prof.totpSecret = secret;
+      delete prof.pendingTotpSecret;
+      prof.totpEnabled = true;
+      prof.totpEnrolledAt = nowIso;
+      prof.backupCodeHashes = hashes;
+    }
+    prof.activated = true;
+    prof.activatedAt = prof.activatedAt || nowIso;
+    profiles[actor.empId] = prof;
+
+    if (actor.isPending) {
+      const staffList = Array.isArray(master.staff) ? (master.staff as StaffMemberRecord[]) : [];
+      const matched = staffList.find((s) => String(s.emp_id || "").trim() === actor.empId);
+      const role = matched?.role && matched.role !== "admin" ? matched.role : "staff";
+      const issued = issueDeviceSession(master._deviceSessions, {
+        empId: actor.empId,
+        role,
+        provider: "password",
+        deviceId: typeof body.deviceId === "string" ? body.deviceId : undefined,
+        deviceName: typeof body.deviceName === "string" ? body.deviceName : undefined,
+        userAgent: String(req.headers["user-agent"] || ""),
+      });
+      saveMasterState({ ...master, _staff2fa: profiles, _pendingOtps: nextOtps, _deviceSessions: issued.nextSessions }, { trustedAdmin: true });
+      const sessionToken = createUserSessionToken(actor.empId, role, ADMIN_TOKEN_SECRET);
+      setSessionCookies(res, req, { sessionToken, refreshToken: issued.refreshToken });
+      return res.json({
+        success: true,
+        activatedNow: true,
+        activated: true,
+        token: sessionToken,
+        refreshToken: issued.refreshToken,
+        emp_id: actor.empId,
+        emailOtpEnabled: prof.emailOtpEnabled,
+        totpEnabled: prof.totpEnabled,
+        ...(backupCodes ? { backupCodes } : {}),
+        user: { emp_id: actor.empId, name: matched?.name || actor.empId, role, section: matched?.section || "", permissions: matched?.permissions || [] },
+      });
+    }
+    saveMasterState({ ...master, _staff2fa: profiles, _pendingOtps: nextOtps }, { trustedAdmin: true });
+    return res.json({ success: true, activated: true, emailOtpEnabled: prof.emailOtpEnabled, totpEnabled: prof.totpEnabled, ...(backupCodes ? { backupCodes } : {}) });
+  });
+
+  app.post("/api/auth/recovery/request", async (req, res) => {
+    const identifier = String(req.body?.identifier || "").trim();
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const found = findStaffByIdentifierExpress(master, identifier);
+    if (!found) return res.status(404).json({ success: false, error: "لم يتم العثور على الحساب." });
+    if (found.empId === DEFAULT_ADMIN_EMP_ID) return res.status(400).json({ success: false, error: "استعادة حساب الأدمن تتم من لوحة الأدمن." });
+    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? master._staff2fa : {}) as Record<string, Staff2FaProfile>;
+    const hasTotp = Boolean(profiles[found.empId]?.totpEnabled && profiles[found.empId]?.totpSecret);
+    let sent = false;
+    if (found.email) {
+      const otpCode = generateNumericOtp(6);
+      const salt = randomHexId("rs_", 8);
+      const hashHex = await hashOtpWithSalt(otpCode, salt);
+      const nowMs = Date.now();
+      const rec: PendingOtpRecord = {
+        id: randomHexId("otpr_"),
+        purpose: "password_reset",
+        empId: found.empId,
+        email: found.email,
+        salt,
+        hashHex,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + SECURITY_OTP_TTL_MS,
+        attempts: 0,
+        maxAttempts: SECURITY_OTP_MAX_ATTEMPTS,
+      };
+      const prev = Array.isArray(master._pendingOtps) ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === found.empId && o.purpose === "password_reset")) : [];
+      saveMasterState({ ...master, _pendingOtps: [rec, ...prev].slice(0, 200) }, { trustedAdmin: true });
+      const mail = buildEmailOtpHtml({ recipientName: String(found.member?.name || found.empId), empId: found.empId, otpCode, purpose: "password_reset", expiresMinutes: 10 });
+      const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: found.email, subject: mail.subject, html: mail.html });
+      sent = sr.sent;
+    }
+    return res.json({ success: true, sent, resendConfigured, maskedEmail: maskEmail(found.email), hasEmail: Boolean(found.email), hasTotp, emp_id_hint_sent: sent });
+  });
+
+  app.post("/api/auth/recovery/confirm", async (req, res) => {
+    const identifier = String(req.body?.identifier || "").trim();
+    const methodType = req.body?.method === "totp" ? "totp" : "email_otp";
+    const code = String(req.body?.code || "").trim();
+    const newPassword = String(req.body?.newPassword || "").trim();
+    const confirmPassword = String(req.body?.confirmPassword || "").trim();
+    if (newPassword.length < 8 || newPassword !== confirmPassword) {
+      return res.status(400).json({ success: false, error: "تحقق من كلمة المرور الجديدة (8 خانات وتطابق التأكيد)." });
+    }
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const found = findStaffByIdentifierExpress(master, identifier);
+    if (!found || found.empId === DEFAULT_ADMIN_EMP_ID) return res.status(404).json({ success: false, error: "الحساب غير موجود." });
+    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? { ...master._staff2fa } : {}) as Record<string, Staff2FaProfile>;
+    const prof: Staff2FaProfile = profiles[found.empId] || { empId: found.empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
+    let nextOtps = master._pendingOtps;
+    if (methodType === "email_otp") {
+      const list = Array.isArray(master._pendingOtps) ? [...(master._pendingOtps as PendingOtpRecord[])] : [];
+      const idx = list.findIndex((o) => o && o.empId === found.empId && o.purpose === "password_reset");
+      if (idx < 0 || list[idx].expiresAtMs < Date.now() || !(await verifyOtpWithSalt(code, list[idx].salt, list[idx].hashHex))) {
+        return res.status(401).json({ success: false, error: "رمز التحقق غير صحيح أو منتهي." });
+      }
+      list.splice(idx, 1);
+      nextOtps = list;
+      prof.emailOtpEnabled = true;
+    } else {
+      if (!prof.totpEnabled || !prof.totpSecret || !(await verifyTotpCode(prof.totpSecret, code, Date.now(), 1))) {
+        return res.status(401).json({ success: false, error: "رمز تطبيق المصادقة غير صحيح." });
+      }
+    }
+    const savedPwds = (master.staffPasswords && typeof master.staffPasswords === "object" ? { ...master.staffPasswords } : {}) as Record<string, string>;
+    savedPwds[found.empId] = hashPassword(newPassword);
+    prof.activated = true;
+    prof.activatedAt = prof.activatedAt || new Date().toISOString();
+    profiles[found.empId] = prof;
+    saveMasterState(
+      {
+        ...master,
+        staffPasswords: savedPwds,
+        _staff2fa: profiles,
+        _pendingOtps: nextOtps,
+        _deviceSessions: revokeDeviceSessions(master._deviceSessions, { empId: found.empId }),
+      },
+      { trustedAdmin: true }
+    );
+    return res.json({ success: true, emp_id: found.empId, message: `تم تحديث كلمة المرور بنجاح. رقمك الوظيفي هو (${found.empId}).` });
+  });
+
   // Admin Live Sessions Inspector & Remote Force Logout
   app.get("/api/admin/sessions", requireJamalAdmin, (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -1913,6 +2644,100 @@ async function startServer() {
       );
     }
     return res.json({ success: true, delivered, sessions: listActiveSessions() });
+  });
+
+  app.get("/api/admin/security/overview", requireJamalAdmin, (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const db = readStoredDatabase();
+    const overview = buildAdminSecurityOverview((db.master_state || {}) as Record<string, unknown>, listActiveSessions(), {
+      resendConfigured,
+      resendFromEmail,
+    });
+    return res.json({ success: true, ...overview });
+  });
+
+  app.post("/api/admin/security/action", requireJamalAdmin, async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const action = String(body.action || "").trim();
+    const db = readStoredDatabase();
+    const master = (db.master_state || {}) as Record<string, unknown>;
+    const profiles = (master._staff2fa && typeof master._staff2fa === "object" ? { ...master._staff2fa } : {}) as Record<string, Staff2FaProfile>;
+
+    if (action === "reset_password_direct") {
+      const empId = String(body.emp_id || "").trim();
+      const newPassword = String(body.newPassword || "").trim();
+      if (!empId || newPassword.length < 6) return res.status(400).json({ success: false, error: "الرقم الوظيفي وكلمة مرور 6 خانات فأكثر مطلوبان." });
+      const savedPwds = (master.staffPasswords && typeof master.staffPasswords === "object" ? { ...master.staffPasswords } : {}) as Record<string, string>;
+      savedPwds[empId] = hashPassword(newPassword);
+      saveMasterState(
+        {
+          ...master,
+          staffPasswords: savedPwds,
+          _deviceSessions: empId === DEFAULT_ADMIN_EMP_ID ? master._deviceSessions : revokeDeviceSessions(master._deviceSessions, { empId }),
+        },
+        { trustedAdmin: true }
+      );
+      return res.json({ success: true, emp_id: empId, message: `تم تحديث كلمة مرور الموظف (${empId}) بنجاح.` });
+    }
+    if (action === "send_reset_email") {
+      const empId = String(body.emp_id || "").trim();
+      const email = resolveStaffEmailExpress(master, empId);
+      if (!empId || !email) return res.status(400).json({ success: false, error: "لا يوجد بريد إلكتروني مرتبط بهذا الموظف." });
+      const otpCode = generateNumericOtp(6);
+      const salt = randomHexId("ar_", 8);
+      const hashHex = await hashOtpWithSalt(otpCode, salt);
+      const nowMs = Date.now();
+      const rec: PendingOtpRecord = {
+        id: randomHexId("otpa_"),
+        purpose: "password_reset",
+        empId,
+        email,
+        salt,
+        hashHex,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + SECURITY_OTP_TTL_MS,
+        attempts: 0,
+        maxAttempts: SECURITY_OTP_MAX_ATTEMPTS,
+      };
+      const prev = Array.isArray(master._pendingOtps) ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === empId && o.purpose === "password_reset")) : [];
+      saveMasterState({ ...master, _pendingOtps: [rec, ...prev].slice(0, 200) }, { trustedAdmin: true });
+      const mail = buildEmailOtpHtml({ recipientName: empId, empId, otpCode, purpose: "password_reset", expiresMinutes: 10 });
+      const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: email, subject: mail.subject, html: mail.html });
+      return res.status(sr.sent ? 200 : 400).json({ success: sr.sent, ...sr });
+    }
+    if (action === "toggle_activated") {
+      const empId = String(body.emp_id || "").trim();
+      const activated = Boolean(body.activated);
+      const prev = profiles[empId] || { empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
+      profiles[empId] = { ...prev, activated, ...(activated ? { activatedAt: prev.activatedAt || new Date().toISOString() } : {}) };
+      saveMasterState({ ...master, _staff2fa: profiles }, { trustedAdmin: true });
+      return res.json({ success: true, emp_id: empId, activated });
+    }
+    if (action === "reset_2fa") {
+      const empId = String(body.emp_id || "").trim();
+      const prev = profiles[empId] || { empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
+      profiles[empId] = { empId, activated: false, emailOtpEnabled: false, totpEnabled: false, linkedGoogleEmail: prev.linkedGoogleEmail };
+      saveMasterState({ ...master, _staff2fa: profiles }, { trustedAdmin: true });
+      return res.json({ success: true, emp_id: empId, message: "تم تصفير التحقق الثنائي بنجاح." });
+    }
+    if (action === "revoke_google_device") {
+      const gateId = String(body.gateId || "").trim();
+      const empId = String(body.emp_id || "").trim();
+      const list = Array.isArray(master._trustedGoogleDevices) ? (master._trustedGoogleDevices as TrustedGoogleDeviceRecord[]) : [];
+      const next = list.map((d) => {
+        if ((gateId && d.gateId === gateId) || (empId && d.empId === empId && !d.adminBypass)) return { ...d, revoked: true };
+        return d;
+      });
+      saveMasterState({ ...master, _trustedGoogleDevices: next }, { trustedAdmin: true });
+      return res.json({ success: true, message: "تم إلغاء توثيق الجهاز." });
+    }
+    if (action === "test_resend_email") {
+      const recipientEmail = String(body.recipientEmail || defaultOwnerEmail).trim();
+      const mail = buildEmailOtpHtml({ recipientName: "Jamal Asiri (Admin)", empId: DEFAULT_ADMIN_EMP_ID, purpose: "test" });
+      const sr = await sendResendEmail({ apiKey: process.env.RESEND_API_KEY, from: resendFromEmail, to: recipientEmail, subject: mail.subject, html: mail.html });
+      return res.status(sr.sent ? 200 : 400).json({ success: sr.sent, ...sr });
+    }
+    return res.status(400).json({ success: false, error: `Unknown security action: ${action}` });
   });
 
   // Package 6: Gemini Executive Brief for Admin

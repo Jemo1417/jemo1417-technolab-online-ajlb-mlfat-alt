@@ -195,3 +195,52 @@ CREATE TABLE IF NOT EXISTS sync_changes (
   actor_emp_id TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ============================================================================
+-- TechnoLabs v4.1 Security Gate, Visit Duration Logs & Dual-2FA Tables
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS trusted_google_devices (
+  gate_id TEXT PRIMARY KEY,
+  device_id TEXT,
+  device_name TEXT,
+  google_sub TEXT,
+  google_email TEXT,
+  google_name TEXT,
+  token_hash TEXT UNIQUE NOT NULL,
+  emp_id TEXT,
+  admin_bypass INTEGER DEFAULT 0,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  last_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  expires_at TEXT NOT NULL,
+  revoked INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS visit_logs (
+  visit_id TEXT PRIMARY KEY,
+  google_email TEXT,
+  google_name TEXT,
+  emp_id TEXT,
+  emp_name TEXT,
+  device_id TEXT,
+  device_name TEXT,
+  user_agent TEXT,
+  auth_method TEXT DEFAULT 'google_gate',
+  started_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  ended_at TEXT,
+  duration_seconds INTEGER DEFAULT 0,
+  active INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS staff_2fa (
+  emp_id TEXT PRIMARY KEY,
+  activated INTEGER DEFAULT 0,
+  activated_at TEXT,
+  email_otp_enabled INTEGER DEFAULT 0,
+  totp_enabled INTEGER DEFAULT 0,
+  totp_secret TEXT,
+  backup_codes_json TEXT,
+  linked_google_email TEXT,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

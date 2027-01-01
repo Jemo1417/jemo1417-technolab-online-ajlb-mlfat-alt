@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { getSessionAuthHeaders, logoutPersistentSession, readStoredAuthSnapshot } from "../lib/authHeaders";
 import { startEmployeeOAuthSignIn, type EmployeeOAuthProvider } from "../lib/employeeAuth";
+import { sendFirstLoginEmailOtp, setupTotp2fa, verify2faActivation } from "../lib/googleGate";
+import { renderOtpAuthQrSvg } from "../lib/qrSvg";
 import {
   THEME_CHANGE_EVENT,
   applyThemeToDocument,
@@ -459,7 +461,47 @@ function SavedDevicesAndOAuthSection() {
   const [linked, setLinked] = useState<LinkedProviderItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>("");
+  const [totpSecret, setTotpSecret] = useState<string>("");
+  const [totpSvg, setTotpSvg] = useState<string>("");
+  const [twoFaCode, setTwoFaCode] = useState<string>("");
+  const [twoFaBusy, setTwoFaBusy] = useState<string>("");
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const authSnapshot = readStoredAuthSnapshot();
+
+  const handleSendEmailOtp = async () => {
+    setTwoFaBusy("email");
+    setStatusMsg("");
+    const res = await sendFirstLoginEmailOtp();
+    setTwoFaBusy("");
+    setStatusMsg(res.sent ? `تم إرسال رمز التحقق إلى ${res.maskedEmail}` : res.warning || res.error || "تعذر الإرسال.");
+  };
+
+  const handleSetupTotp = async () => {
+    setTwoFaBusy("totp_setup");
+    setStatusMsg("");
+    const res = await setupTotp2fa();
+    setTwoFaBusy("");
+    if (res.success && res.secret && res.otpauthUri) {
+      setTotpSecret(res.secret);
+      setTotpSvg(renderOtpAuthQrSvg(res.otpauthUri, 168));
+    } else {
+      setStatusMsg(res.error || "تعذر إعداد تطبيق المصادقة.");
+    }
+  };
+
+  const handleVerify2fa = async (method: "email_otp" | "totp") => {
+    if (!twoFaCode.trim()) return;
+    setTwoFaBusy(`verify_${method}`);
+    const res = await verify2faActivation({ method, code: twoFaCode.trim() });
+    setTwoFaBusy("");
+    if (res.success) {
+      setTwoFaCode("");
+      if (Array.isArray(res.backupCodes)) setBackupCodes(res.backupCodes);
+      setStatusMsg(method === "totp" ? "تم تفعيل تطبيق المصادقة (Google Authenticator) بنجاح ✓" : "تم تفعيل رمز التحقق عبر الإيميل بنجاح ✓");
+    } else {
+      setStatusMsg(res.error || "رمز التحقق غير صحيح.");
+    }
+  };
 
   const loadDevices = async () => {
     if (!authSnapshot.authenticated) return;
@@ -581,6 +623,76 @@ function SavedDevicesAndOAuthSection() {
         >
           {linked.some((l) => l.provider === "google") ? "✓ Google مرتبط" : "ربط حساب Google"}
         </button>
+      </div>
+
+      <div className="space-y-3 p-4 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800">
+        <div className="flex items-center gap-2 text-xs font-black text-sky-900 dark:text-sky-200">
+          <ShieldCheck className="w-4 h-4 text-sky-600" />
+          <span>التحقق الثنائي (2FA) — كود الإيميل + تطبيق المصادقة</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={twoFaBusy !== ""}
+            onClick={() => void handleSendEmailOtp()}
+            className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+          >
+            {twoFaBusy === "email" ? "جاري الإرسال..." : "تفعيل كود الإيميل (OTP)"}
+          </button>
+          <button
+            type="button"
+            disabled={twoFaBusy !== ""}
+            onClick={() => void handleSetupTotp()}
+            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+          >
+            {twoFaBusy === "totp_setup" ? "جاري التوليد..." : "إعداد Google Authenticator"}
+          </button>
+        </div>
+
+        {totpSvg && (
+          <div className="flex flex-col sm:flex-row items-center gap-3 p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+            <div dangerouslySetInnerHTML={{ __html: totpSvg }} className="shrink-0" />
+            <div className="space-y-1 text-xs">
+              <div className="font-bold text-slate-800 dark:text-slate-200">امسح الباركود أو انسخ المفتاح:</div>
+              <div className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded break-all" dir="ltr">
+                {totpSecret}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            inputMode="numeric"
+            dir="ltr"
+            value={twoFaCode}
+            onChange={(e) => setTwoFaCode(e.target.value)}
+            placeholder="رمز التحقق (6 أرقام)"
+            className="w-44 h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-center text-xs font-mono font-bold"
+          />
+          <button
+            type="button"
+            disabled={!twoFaCode.trim() || twoFaBusy !== ""}
+            onClick={() => void handleVerify2fa(totpSecret ? "totp" : "email_otp")}
+            className="px-3 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+          >
+            تأكيد التفعيل
+          </button>
+        </div>
+
+        {backupCodes.length > 0 && (
+          <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] space-y-1.5">
+            <div className="font-black text-amber-900 dark:text-amber-200">احفظ هذه الرموز الاحتياطية في مكان آمن:</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 font-mono font-bold text-center" dir="ltr">
+              {backupCodes.map((c) => (
+                <span key={c} className="bg-white dark:bg-slate-900 px-2 py-1 rounded border border-amber-200">
+                  {c}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="space-y-2">

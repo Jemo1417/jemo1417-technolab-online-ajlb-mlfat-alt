@@ -28,6 +28,7 @@ import {
 } from "./AdminSuperControls";
 import { AdminUserGovernancePanel } from "./AdminUserGovernancePanel";
 import { AdminPasswordRecoveryPanel } from "./AdminPasswordRecoveryPanel";
+import { AdminSecurityVisitsPanel } from "./AdminSecurityVisitsPanel";
 import { AnnualReportModal } from "./AnnualReportModal";
 import { PermissionToggleSwitch } from "./PermissionToggleSwitch";
 import { PARTIAL_SNAPSHOT_SECTIONS } from "../lib/governanceCatalog";
@@ -36,7 +37,7 @@ import {
   hasAnnualReportsPermission,
 } from "../lib/annualReport";
 
-type AdminSection = "screens" | "ops" | "controls" | "plan" | "rbac" | "drive" | "snapshots" | "audit" | "sync";
+type AdminSection = "screens" | "security" | "ops" | "controls" | "plan" | "rbac" | "drive" | "snapshots" | "audit" | "sync";
 
 interface AdminCommandCenterProps {
   adminToken: string;
@@ -954,7 +955,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode }> = [
     { id: "screens", label: "التحكم في الشاشات والخواص", icon: <Sliders className="w-4 h-4" aria-hidden="true" /> },
-    { id: "ops", label: "الجلسات والأمان والذكاء", icon: <Shield className="w-4 h-4" aria-hidden="true" /> },
+    { id: "security", label: "الأمان والزيارات و 2FA", icon: <Shield className="w-4 h-4" aria-hidden="true" /> },
+    { id: "ops", label: "الجلسات والأمان والذكاء", icon: <ShieldAlert className="w-4 h-4" aria-hidden="true" /> },
     { id: "controls", label: "الاتصالات والأرشيف", icon: <Lock className="w-4 h-4" aria-hidden="true" /> },
     { id: "rbac", label: "الموظفون والصلاحيات", icon: <Users className="w-4 h-4" aria-hidden="true" /> },
     { id: "plan", label: "خطة الأدمن الشاملة (20)", icon: <ClipboardCheck className="w-4 h-4" aria-hidden="true" /> },
@@ -1277,6 +1279,13 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         )}
 
         {/* SECTION 0B: LIVE SESSIONS, EMERGENCY LOCKS, BROADCAST, ACCREDITATION & AI COPILOT (PACKAGES 2, 5, 6) */}
+        {section === "security" && (
+          <AdminSecurityVisitsPanel
+            adminToken={adminToken}
+            onShowBanner={(msg, tone) => showBanner(msg, tone || "info")}
+          />
+        )}
+
         {section === "ops" && (
           <AdminUserGovernancePanel
             mode="ops"

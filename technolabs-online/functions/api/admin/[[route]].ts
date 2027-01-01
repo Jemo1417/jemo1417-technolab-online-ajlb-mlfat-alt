@@ -21,7 +21,12 @@ import {
   verifyPasswordEdge,
   writeMasterStateEdge,
   type EdgeEnv,
+  type EdgeOAuthLinkRecord,
+  type EdgeTrustedGoogleDeviceRecord,
 } from "../_governance";
+import { buildAdminSecurityOverview, hashOtpWithSalt, OTP_MAX_ATTEMPTS, OTP_TTL_MS, randomHexId, type PendingOtpRecord, type Staff2FaProfile } from "../../../shared/securityAnalytics";
+import { buildEmailOtpHtml, DEFAULT_RESEND_FROM, sendResendEmail } from "../../../shared/resendMailer";
+import { generateNumericOtp } from "../../../shared/totp";
 
 export const onRequestOptions = async (context: { request: Request }) =>
   new Response(null, { status: 204, headers: buildCorsHeaders(context.request) });
@@ -413,6 +418,205 @@ export const onRequest = async (context: {
     };
     const reply = aiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "تعذر توليد الموجز حالياً.";
     return jsonResponse({ success: true, brief: reply, model: "gemini-4-hydrogen", readiness }, 200, request);
+  }
+
+  // 10. GET /api/admin/security/overview — Google emails, Employee IDs, Visit Logs + Duration, 2FA, Active/Activated Accounts
+  if (route === "security/overview" && method === "GET") {
+    const master = await readMasterStateEdge(env);
+    let activeSessions: Array<Record<string, unknown>> = [];
+    if (env.TECHNOLAB_KV) {
+      const raw = await env.TECHNOLAB_KV.get("active_sessions_v1");
+      if (raw) {
+        try {
+          activeSessions = JSON.parse(raw) as Array<Record<string, unknown>>;
+        } catch {}
+      }
+    }
+    const overview = buildAdminSecurityOverview(master, activeSessions, {
+      resendConfigured: Boolean(String(env.RESEND_API_KEY || "").trim()),
+      resendFromEmail: String(env.RESEND_FROM_EMAIL || DEFAULT_RESEND_FROM).trim() || DEFAULT_RESEND_FROM,
+    });
+    return jsonResponse({ success: true, ...overview }, 200, request);
+  }
+
+  // 11. POST /api/admin/security/action — Admin Override (direct password reset, email reset, activate/deactivate, reset 2FA, revoke trusted Google device, test Resend)
+  if (route === "security/action" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const action = String(body.action || "").trim();
+    const master = await readMasterStateEdge(env);
+    const resendFrom = String(env.RESEND_FROM_EMAIL || DEFAULT_RESEND_FROM).trim() || DEFAULT_RESEND_FROM;
+    const staffList = Array.isArray(master.staff)
+      ? (master.staff as Array<Record<string, unknown>>)
+      : [];
+    const profiles: Record<string, Staff2FaProfile> =
+      master._staff2fa && typeof master._staff2fa === "object"
+        ? { ...(master._staff2fa as Record<string, Staff2FaProfile>) }
+        : {};
+
+    const resolveEmail = (empId: string): string => {
+      if (profiles[empId]?.linkedGoogleEmail) return String(profiles[empId].linkedGoogleEmail).trim().toLowerCase();
+      const oauthLinks = (master._oauthLinks && typeof master._oauthLinks === "object" ? master._oauthLinks : {}) as Record<string, EdgeOAuthLinkRecord>;
+      for (const l of Object.values(oauthLinks)) {
+        if (l?.empId === empId && l.email) return String(l.email).trim().toLowerCase();
+      }
+      const m = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+      const raw = String(m?.email || "").trim().toLowerCase();
+      if (raw && raw !== "-" && raw.includes("@")) return raw;
+      if (empId === DEFAULT_ADMIN_EMP_ID) return String(env.ADMIN_OWNER_EMAIL || "alalkmy777@gmail.com").trim().toLowerCase();
+      return "";
+    };
+
+    if (action === "reset_password_direct") {
+      const empId = String(body.emp_id || "").trim();
+      const newPassword = String(body.newPassword || "").trim();
+      const notifyEmail = Boolean(body.notifyEmail);
+      if (!empId || newPassword.length < 6) {
+        return jsonResponse({ success: false, error: "الرقم الوظيفي وكلمة مرور من 6 خانات على الأقل مطلوبان." }, 400, request);
+      }
+      const savedPwds = (master.staffPasswords && typeof master.staffPasswords === "object" ? { ...master.staffPasswords } : {}) as Record<string, string>;
+      savedPwds[empId] = await hashPasswordEdge(newPassword);
+      const nextSessions = empId === DEFAULT_ADMIN_EMP_ID ? master._deviceSessions : revokeEdgeDeviceSessions(master._deviceSessions, { empId });
+      const nextTokenVersions = empId === DEFAULT_ADMIN_EMP_ID ? master._tokenVersions : bumpEdgeTokenVersion(master._tokenVersions, empId);
+      await writeMasterStateEdge(env, {
+        ...master,
+        staffPasswords: savedPwds,
+        _deviceSessions: nextSessions,
+        _tokenVersions: nextTokenVersions,
+      });
+
+      let emailSent = false;
+      const targetEmail = resolveEmail(empId);
+      if (notifyEmail && targetEmail) {
+        const m = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+        const mail = buildEmailOtpHtml({
+          recipientName: String(m?.name || empId),
+          empId,
+          purpose: "admin_reset_notice",
+        });
+        const sr = await sendResendEmail({
+          apiKey: env.RESEND_API_KEY,
+          from: resendFrom,
+          to: targetEmail,
+          subject: mail.subject,
+          html: mail.html,
+        });
+        emailSent = sr.sent;
+      }
+      return jsonResponse({ success: true, emp_id: empId, emailSent, message: `تم تحديث كلمة مرور الموظف (${empId}) بنجاح.` }, 200, request);
+    }
+
+    if (action === "send_reset_email") {
+      const empId = String(body.emp_id || "").trim();
+      const targetEmail = resolveEmail(empId);
+      if (!empId || !targetEmail) {
+        return jsonResponse({ success: false, error: "لا يوجد بريد إلكتروني مرتبط بهذا الموظف." }, 400, request);
+      }
+      const m = staffList.find((s) => String(s.emp_id || "").trim() === empId);
+      const otpCode = generateNumericOtp(6);
+      const salt = randomHexId("ar_", 8);
+      const hashHex = await hashOtpWithSalt(otpCode, salt);
+      const nowMs = Date.now();
+      const rec: PendingOtpRecord = {
+        id: randomHexId("otpa_"),
+        purpose: "password_reset",
+        empId,
+        email: targetEmail,
+        salt,
+        hashHex,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + OTP_TTL_MS,
+        attempts: 0,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+      };
+      const existingOtps = Array.isArray(master._pendingOtps)
+        ? (master._pendingOtps as PendingOtpRecord[]).filter((o) => o && o.expiresAtMs > nowMs && !(o.empId === empId && o.purpose === "password_reset"))
+        : [];
+      await writeMasterStateEdge(env, { ...master, _pendingOtps: [rec, ...existingOtps].slice(0, 200) });
+
+      const mail = buildEmailOtpHtml({
+        recipientName: String(m?.name || empId),
+        empId,
+        otpCode,
+        purpose: "password_reset",
+        expiresMinutes: 10,
+      });
+      const sendRes = await sendResendEmail({
+        apiKey: env.RESEND_API_KEY,
+        from: resendFrom,
+        to: targetEmail,
+        subject: mail.subject,
+        html: mail.html,
+      });
+      return jsonResponse({ success: sendRes.sent, sent: sendRes.sent, configured: sendRes.configured, to: targetEmail, error: sendRes.error }, sendRes.sent ? 200 : 400, request);
+    }
+
+    if (action === "toggle_activated") {
+      const empId = String(body.emp_id || "").trim();
+      const activated = Boolean(body.activated);
+      if (!empId || empId === DEFAULT_ADMIN_EMP_ID) {
+        return jsonResponse({ success: false, error: "حساب الأدمن مفعّل دائماً." }, 400, request);
+      }
+      const prev = profiles[empId] || { empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
+      profiles[empId] = {
+        ...prev,
+        activated,
+        ...(activated ? { activatedAt: prev.activatedAt || new Date().toISOString() } : {}),
+      };
+      await writeMasterStateEdge(env, { ...master, _staff2fa: profiles });
+      return jsonResponse({ success: true, emp_id: empId, activated }, 200, request);
+    }
+
+    if (action === "reset_2fa") {
+      const empId = String(body.emp_id || "").trim();
+      if (!empId || empId === DEFAULT_ADMIN_EMP_ID) {
+        return jsonResponse({ success: false, error: "لا يمكن تصفير 2FA لحساب الأدمن من هنا." }, 400, request);
+      }
+      const prev = profiles[empId] || { empId, activated: false, emailOtpEnabled: false, totpEnabled: false };
+      profiles[empId] = {
+        empId,
+        activated: false,
+        emailOtpEnabled: false,
+        totpEnabled: false,
+        linkedGoogleEmail: prev.linkedGoogleEmail,
+      };
+      await writeMasterStateEdge(env, { ...master, _staff2fa: profiles });
+      return jsonResponse({ success: true, emp_id: empId, message: "تم تصفير التحقق الثنائي — سيُطلب من الموظف التفعيل عند الدخول القادم." }, 200, request);
+    }
+
+    if (action === "revoke_google_device") {
+      const gateId = String(body.gateId || "").trim();
+      const empId = String(body.emp_id || "").trim();
+      const list = Array.isArray(master._trustedGoogleDevices)
+        ? (master._trustedGoogleDevices as EdgeTrustedGoogleDeviceRecord[])
+        : [];
+      const next = list.map((d) => {
+        if (!d) return d;
+        if (gateId && d.gateId === gateId) return { ...d, revoked: true };
+        if (empId && d.empId === empId && !d.adminBypass) return { ...d, revoked: true };
+        return d;
+      });
+      await writeMasterStateEdge(env, { ...master, _trustedGoogleDevices: next });
+      return jsonResponse({ success: true, message: "تم إلغاء توثيق الجهاز الموثوق." }, 200, request);
+    }
+
+    if (action === "test_resend_email") {
+      const recipientEmail = String(body.recipientEmail || env.ADMIN_OWNER_EMAIL || "").trim();
+      const mail = buildEmailOtpHtml({
+        recipientName: "Jamal Asiri (Admin)",
+        empId: DEFAULT_ADMIN_EMP_ID,
+        purpose: "test",
+      });
+      const sendRes = await sendResendEmail({
+        apiKey: env.RESEND_API_KEY,
+        from: resendFrom,
+        to: recipientEmail,
+        subject: mail.subject,
+        html: mail.html,
+      });
+      return jsonResponse({ success: sendRes.sent, ...sendRes }, sendRes.sent ? 200 : 400, request);
+    }
+
+    return jsonResponse({ success: false, error: `Unknown security action: ${action}` }, 400, request);
   }
 
   return jsonResponse({ success: false, error: `Unknown admin edge route: /api/admin/${route}` }, 404, request);

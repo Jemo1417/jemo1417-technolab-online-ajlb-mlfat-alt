@@ -17,6 +17,15 @@ import {
 } from "./lib/employeeAuth";
 import { CheckCircle2, Loader2, Lock, LogIn, MessageSquare, ShieldAlert } from "lucide-react";
 import { EmployeeAuthModal } from "./components/EmployeeAuthModal";
+import { GoogleGateOverlay } from "./components/GoogleGateOverlay";
+import {
+  checkGoogleGateStatus,
+  consumePendingGateRedirect,
+  logoutGoogleGate,
+  pingActiveVisit,
+  sendVisitEndBeacon,
+  type StoredGoogleGateInfo,
+} from "./lib/googleGate";
 import { GeminiChatDrawer, type ChatRole } from "./components/GeminiChatDrawer";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { OfflineIndicator } from "./components/OfflineIndicator";
@@ -134,6 +143,9 @@ function AppShell() {
   const [adminToken, setAdminToken] = useState<string>(() => readStoredAdminToken());
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [pendingOAuthLink, setPendingOAuthLink] = useState<OAuthExchangeResult | null>(null);
+  const [gateChecked, setGateChecked] = useState<boolean>(false);
+  const [gateAllowed, setGateAllowed] = useState<boolean>(() => readStoredAuthSnapshot().isJamalAdmin);
+  const [gateInfo, setGateInfo] = useState<StoredGoogleGateInfo | null>(null);
   const [effectiveAccess, setEffectiveAccess] = useState<EffectiveUserAccess | null>(null);
   const [ackingBroadcast, setAckingBroadcast] = useState(false);
   const [revokedNotice, setRevokedNotice] = useState<string>("");
@@ -269,37 +281,101 @@ function AppShell() {
     []
   );
 
-  // One-time Apple / Google redirect completion + automatic persistent mobile session restoration
+  // One-time Apple / Google redirect completion + Pre-App Google Gate + Persistent session restore
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      // 1. Check if returning from Google Gate mobile redirect
+      const gateRedirect = await consumePendingGateRedirect();
+      if (cancelled) return;
+      if (gateRedirect?.allowed && gateRedirect.gate) {
+        setGateInfo(gateRedirect.gate);
+        setGateAllowed(true);
+        setGateChecked(true);
+        setAuthModalOpen(true);
+        return;
+      }
+
+      // 2. Check if returning from employee OAuth redirect
       const redirectResult = await consumePendingOAuthRedirect();
       if (cancelled) return;
       if (redirectResult?.needsAccountLink) {
         setPendingOAuthLink(redirectResult);
         setAuthModalOpen(true);
+        setGateAllowed(true);
+        setGateChecked(true);
         return;
       }
       if (redirectResult?.success && redirectResult.snapshot) {
         setAuthUser(redirectResult.snapshot);
         setAdminToken(redirectResult.adminToken || "");
         setRevokedNotice("");
+        setGateAllowed(true);
+        setGateChecked(true);
         pushSessionToIframe(redirectResult.snapshot, redirectResult.token, redirectResult.adminToken);
         return;
       }
 
-      const restored = await restoreOrRefreshSession();
+      // 3. Restore persistent session AND check trusted Google Gate device status in parallel
+      const [restored, gateRes] = await Promise.all([
+        restoreOrRefreshSession(),
+        checkGoogleGateStatus(true),
+      ]);
       if (cancelled) return;
+
       if (restored.restored && restored.snapshot.authenticated) {
         setAuthUser(restored.snapshot);
         setAdminToken(restored.adminToken);
         pushSessionToIframe(restored.snapshot, restored.token, restored.adminToken);
       }
+
+      if (restored.snapshot.isJamalAdmin || gateRes.allowed) {
+        setGateAllowed(true);
+        if (gateRes.gate) setGateInfo(gateRes.gate);
+        if (!restored.restored || !restored.snapshot.authenticated) {
+          setAuthModalOpen(true);
+        }
+      } else {
+        setGateAllowed(false);
+      }
+      setGateChecked(true);
     })();
     return () => {
       cancelled = true;
     };
   }, [pushSessionToIframe]);
+
+  // Visit duration heartbeat + end-of-visit beacon
+  useEffect(() => {
+    const visitId = gateInfo?.visitId;
+    if (!visitId) return;
+
+    void pingActiveVisit({
+      visitId,
+      empId: authUser.emp_id,
+      empName: authUser.name,
+      activeTab,
+    });
+
+    const interval = window.setInterval(() => {
+      void pingActiveVisit({
+        visitId,
+        empId: authUserRef.current.emp_id,
+        empName: authUserRef.current.name,
+        activeTab,
+      });
+    }, 45_000);
+
+    const onEnd = () => sendVisitEndBeacon(visitId);
+    window.addEventListener("pagehide", onEnd);
+    window.addEventListener("beforeunload", onEnd);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("pagehide", onEnd);
+      window.removeEventListener("beforeunload", onEnd);
+    };
+  }, [gateInfo?.visitId, authUser.emp_id, authUser.name, activeTab]);
 
   const pushDriveStatusToIframe = useCallback((targetWindow?: Window | null) => {
     const info = getDriveConnectionInfo();
@@ -862,6 +938,44 @@ function AppShell() {
     }, 120);
   };
 
+  if (!gateChecked) {
+    return (
+      <div
+        dir="rtl"
+        className="min-h-[100dvh] flex flex-col items-center justify-center gap-3 bg-slate-950 text-white"
+      >
+        <Loader2 className="w-8 h-8 text-sky-400 animate-spin" aria-hidden="true" />
+        <p className="text-sm font-bold text-slate-200">جاري التحقق من بوابة الأمان والجهاز...</p>
+      </div>
+    );
+  }
+
+  if (!gateAllowed && !authUser.isJamalAdmin) {
+    return (
+      <GoogleGateOverlay
+        onAllowed={(res) => {
+          if (res.gate) setGateInfo(res.gate);
+          if (res.adminSession) {
+            setAuthUser(res.adminSession.snapshot);
+            setAdminToken(res.adminSession.adminToken);
+            setGateAllowed(true);
+            setAuthModalOpen(false);
+            pushSessionToIframe(
+              res.adminSession.snapshot,
+              res.adminSession.token,
+              res.adminSession.adminToken
+            );
+            return;
+          }
+          setGateAllowed(true);
+          if (!authUser.authenticated) {
+            setAuthModalOpen(true);
+          }
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-[100dvh] flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors duration-200">
       {mapsQuotaExceeded && (
@@ -1259,6 +1373,20 @@ function AppShell() {
 
       <EmployeeAuthModal
         open={authModalOpen}
+        mandatory={gateAllowed && !authUser.authenticated}
+        googleGateEmail={gateInfo?.googleEmail || ""}
+        googleGateName={gateInfo?.googleName || ""}
+        visitId={gateInfo?.visitId || ""}
+        onSwitchGoogleAccount={() => {
+          void (async () => {
+            await logoutGoogleGate(gateInfo?.visitId);
+            clearPersistentSession();
+            setGateInfo(null);
+            setGateAllowed(false);
+            setAuthUser({ authenticated: false, emp_id: "", name: "", role: "guest", isJamalAdmin: false });
+            setAuthModalOpen(false);
+          })();
+        }}
         onClose={() => {
           setAuthModalOpen(false);
           setPendingOAuthLink(null);

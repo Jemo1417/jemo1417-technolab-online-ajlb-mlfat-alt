@@ -36,6 +36,7 @@ APP_URL = "https://technolabs.online"
 API_BASE_PATH = "/api"
 WHATSAPP_PROVIDER = "auto"
 WHATSAPP_NOTIFY_ON_SYNC = "false"
+RESEND_FROM_EMAIL = "TechnoLabs Security <noreply@technolabs.online>"
 
 [env.production]
 [env.production.vars]
@@ -50,6 +51,7 @@ APP_URL = "https://technolabs.online"
 API_BASE_PATH = "/api"
 WHATSAPP_PROVIDER = "auto"
 WHATSAPP_NOTIFY_ON_SYNC = "false"
+RESEND_FROM_EMAIL = "TechnoLabs Security <noreply@technolabs.online>"
 
 [[env.production.kv_namespaces]]
 binding = "TECHNOLAB_KV"
@@ -76,3 +78,4 @@ APP_URL = "https://technolabs-online.pages.dev"
 API_BASE_PATH = "/api"
 WHATSAPP_PROVIDER = "auto"
 WHATSAPP_NOTIFY_ON_SYNC = "false"
+RESEND_FROM_EMAIL = "TechnoLabs Security <noreply@technolabs.online>"

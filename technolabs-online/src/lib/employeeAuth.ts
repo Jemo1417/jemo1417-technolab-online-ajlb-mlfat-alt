@@ -15,6 +15,7 @@ import {
   type ActiveAuthSnapshot,
   type PersistentSessionPayload,
 } from "./authHeaders";
+import { getGoogleGateHeaders } from "./googleGate";
 
 export type EmployeeOAuthProvider = "google" | "apple";
 
@@ -22,6 +23,14 @@ export interface OAuthExchangeResult {
   success: boolean;
   redirecting?: boolean;
   needsAccountLink?: boolean;
+  requires2faActivation?: boolean;
+  pending2faToken?: string;
+  emp_id?: string;
+  name?: string;
+  maskedEmail?: string;
+  hasEmail?: boolean;
+  totpEnabled?: boolean;
+  resendConfigured?: boolean;
   provider?: EmployeeOAuthProvider | "password";
   idToken?: string;
   email?: string;
@@ -188,25 +197,47 @@ export async function consumePendingOAuthRedirect(): Promise<OAuthExchangeResult
 
 export async function signInEmployeeWithPassword(
   empId: string,
-  password: string
+  password: string,
+  visitId?: string
 ): Promise<OAuthExchangeResult> {
   try {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: getGoogleGateHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         emp_id: empId.trim(),
         password: password.trim(),
         rememberDevice: true,
         deviceId: getOrCreateDeviceId(),
         deviceName: detectFriendlyDeviceName(),
+        ...(visitId ? { visitId } : {}),
       }),
     });
     const data = (await res.json().catch(() => ({}))) as PersistentSessionPayload & {
       success?: boolean;
+      requires2faActivation?: boolean;
+      pending2faToken?: string;
+      name?: string;
+      maskedEmail?: string;
+      hasEmail?: boolean;
+      totpEnabled?: boolean;
+      resendConfigured?: boolean;
       error?: string;
     };
+    if (data.requires2faActivation && data.pending2faToken) {
+      return {
+        success: false,
+        requires2faActivation: true,
+        pending2faToken: data.pending2faToken,
+        emp_id: data.emp_id || empId.trim(),
+        name: data.name || empId.trim(),
+        maskedEmail: data.maskedEmail || "",
+        hasEmail: Boolean(data.hasEmail),
+        totpEnabled: Boolean(data.totpEnabled),
+        resendConfigured: Boolean(data.resendConfigured),
+      };
+    }
     if (!res.ok || !data.success || !data.emp_id) {
       return {
         success: false,

@@ -14,6 +14,10 @@ export const ADMIN_ONLY_STATE_KEYS = new Set<string>([
   "_tokenVersions",
   "_syncChanges",
   "_stateVersion",
+  "_trustedGoogleDevices",
+  "_visitLogs",
+  "_staff2fa",
+  "_pendingOtps",
   "accessGovernance",
   "adminControls",
   "deletedArchive",
@@ -332,6 +336,10 @@ export function sanitizeMasterStateForClient(
   delete copy._deviceSessions;
   delete copy._tokenVersions;
   delete copy._syncChanges;
+  delete copy._trustedGoogleDevices;
+  delete copy._visitLogs;
+  delete copy._staff2fa;
+  delete copy._pendingOtps;
 
   if (!isAdmin) {
     delete copy.deletedArchive;
@@ -364,7 +372,11 @@ export function stripAdminOnlyPatchKeys(
       key === "_oauthLinks" ||
       key === "_deviceSessions" ||
       key === "_tokenVersions" ||
-      key === "_syncChanges"
+      key === "_syncChanges" ||
+      key === "_trustedGoogleDevices" ||
+      key === "_visitLogs" ||
+      key === "_staff2fa" ||
+      key === "_pendingOtps"
     ) {
       continue;
     }
