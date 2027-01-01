@@ -47,6 +47,20 @@ test("getSchemaForVisionMode provides strict schemas for reagent_box, device_pho
 
   const scheduleSchema = getSchemaForVisionMode("schedule_photo");
   assert.equal(scheduleSchema?.type, "ARRAY");
+
+  const scheduleDocSchema = getSchemaForVisionMode("schedule_document");
+  assert.equal(scheduleDocSchema?.type, "ARRAY");
+
+  const staffDocSchema = getSchemaForVisionMode("staff_document");
+  assert.equal(staffDocSchema?.type, "ARRAY");
+  assert.ok(staffDocSchema?.items?.properties && "section" in staffDocSchema.items.properties);
+
+  const normalizedStaffDoc = normalizeExtractedVisionData("staff_document", [
+    { name: "سارة العسيري", emp_id: "35201", phone: "0551234567", email: "s@lab.sa", section: "CORE LAB", role: "staff" },
+    { name: "   ", emp_id: "000" },
+  ]) as Array<Record<string, unknown>>;
+  assert.equal(normalizedStaffDoc.length, 1);
+  assert.equal(normalizedStaffDoc[0].emp_id, "35201");
 });
 
 test("normalizeExtractedVisionData enriches GS1 barcode, maps category, and never fabricates missing names", () => {

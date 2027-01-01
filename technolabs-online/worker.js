@@ -146,7 +146,9 @@ export default {
           const isVisionJsonMode =
             payload.mode === "reagent_box" ||
             payload.mode === "device_photo" ||
-            payload.mode === "schedule_photo";
+            payload.mode === "schedule_photo" ||
+            payload.mode === "schedule_document" ||
+            payload.mode === "staff_document";
           const targetModel = isVisionJsonMode ? "gemini-3.1-flash-lite" : "gemini-4-hydrogen";
           const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
 
@@ -168,8 +170,10 @@ export default {
               "Carefully inspect the ENTIRE clinical laboratory reagent box/cartridge label image and return JSON only: {name,company,category,lot,expiry,barcode,pack_size,tests_per_kit}. 1) NAME: Read full reagent/assay name combining stacked platform + assay lines (e.g. 'Alinity c Glucose'). Never return generic words like 'Reagent', 'Kit', 'IVD', or a REF/LOT code. 2) COMPANY: Read manufacturer name from printed text, brand logo, or analyzer line on the box. 3) LOT: Read LOT/Batch next to or below boxed [LOT] symbol or after GS1 AI (10) (e.g. 52418UD00). Never confuse LOT with REF/LIST/SN; put GTIN or REF in barcode. 4) EXP: YYYY-MM-DD (not MFG). 5) pack_size (>=1) and tests_per_kit (total tests or 0). 6) category in [كيمياء حيوية,الهرمونات,أمراض دم,POCT,بنك الدم,أخرى].";
           } else if (payload.mode === "device_photo") {
             systemPrompt = "استخرج من صورة الجهاز المخبري بيانات بصيغة JSON فقط: {name, serial, dept, reagents}.";
-          } else if (payload.mode === "schedule_photo") {
-            systemPrompt = "استخرج من صورة جدول الشفتات مصفوفة JSON فقط: [{name, emp_id, period, bench, days}].";
+          } else if (payload.mode === "schedule_photo" || payload.mode === "schedule_document") {
+            systemPrompt = "استخرج من جدول الشفتات والموظفين مصفوفة JSON فقط: [{name, emp_id, period, bench, days}]. لا تخترع أسماء غير موجودة.";
+          } else if (payload.mode === "staff_document") {
+            systemPrompt = "استخرج من جدول بيانات الموظفين مصفوفة JSON فقط: [{name, emp_id, phone, email, section, role, scfhsLicenseNo, scfhsExpiry}]. لا تخترع أسماء غير موجودة.";
           } else if (payload.mode === "ai_autopilot") {
             systemPrompt =
               String(payload.promptText || "") +

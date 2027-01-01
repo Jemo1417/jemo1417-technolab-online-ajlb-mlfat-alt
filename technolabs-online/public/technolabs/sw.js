@@ -18,6 +18,7 @@ const STATIC_ASSETS = [
   "./clinical-ops.js",
   "./lab-automation.js?v=9.7",
   "./lab-pro-modules.js?v=9.7",
+  "./staff-schedule-import.js?v=1.0",
   "./pro-upgrade-suite.js?v=10.0",
   "./ocr-fallback.js?v=9.7",
   "./ocr/tesseract.min.js",

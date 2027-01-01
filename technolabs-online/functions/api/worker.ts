@@ -225,7 +225,9 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
       const isVisionMode =
         payload.mode === "reagent_box" ||
         payload.mode === "device_photo" ||
-        payload.mode === "schedule_photo";
+        payload.mode === "schedule_photo" ||
+        payload.mode === "schedule_document" ||
+        payload.mode === "staff_document";
 
       const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
@@ -367,9 +369,9 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
           },
           required: ["name", "serial", "dept", "reagents"],
         };
-      } else if (payload.mode === "schedule_photo") {
+      } else if (payload.mode === "schedule_photo" || payload.mode === "schedule_document") {
         systemPrompt =
-          "استخرج من صورة جدول الشفتات الصفوف الفعلية فقط كمصفوفة JSON: [{name, emp_id, period, bench, days}]. لا تخترع أسماء غير موجودة.";
+          "استخرج من جدول الموظفين والمناوبات (صورة أو PDF) الصفوف الفعلية فقط كمصفوفة JSON: [{name, emp_id, period, bench, days}]. إذا كان الجدول مصفوفة أيام شهرية اجمع أيام كل وردية لنفس الموظف دون أيام الإجازة. لا تخترع أسماء غير موجودة.";
         responseSchema = {
           type: "ARRAY",
           items: {
@@ -382,6 +384,26 @@ export const onRequestPost = async (context: { request: Request; env: Env; waitU
               days: { type: "STRING" },
             },
             required: ["name", "emp_id", "period", "bench", "days"],
+          },
+        };
+      } else if (payload.mode === "staff_document") {
+        systemPrompt =
+          "استخرج من جدول بيانات الموظفين الصفوف الفعلية فقط كمصفوفة JSON: [{name, emp_id, phone, email, section, role, scfhsLicenseNo, scfhsExpiry}]. لا تخترع أسماء غير موجودة.";
+        responseSchema = {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              name: { type: "STRING" },
+              emp_id: { type: "STRING" },
+              phone: { type: "STRING" },
+              email: { type: "STRING" },
+              section: { type: "STRING" },
+              role: { type: "STRING" },
+              scfhsLicenseNo: { type: "STRING" },
+              scfhsExpiry: { type: "STRING" },
+            },
+            required: ["name", "emp_id", "phone", "email", "section", "role"],
           },
         };
       } else if (typeof payload.promptText === "string" && payload.promptText) {

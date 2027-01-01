@@ -295,7 +295,7 @@ export function getSchemaForVisionMode(mode?: string): Schema | undefined {
       required: ["name", "serial", "dept", "reagents"],
     };
   }
-  if (mode === "schedule_photo") {
+  if (mode === "schedule_photo" || mode === "schedule_document") {
     return {
       type: Type.ARRAY,
       items: {
@@ -305,9 +305,28 @@ export function getSchemaForVisionMode(mode?: string): Schema | undefined {
           emp_id: { type: Type.STRING, description: "Employee ID if printed, else empty string." },
           period: { type: Type.STRING, description: "Shift timing/period printed." },
           bench: { type: Type.STRING, description: "Lab section/bench assignment." },
-          days: { type: Type.STRING, description: "Assigned days." },
+          days: { type: Type.STRING, description: "Assigned days or dates." },
         },
         required: ["name", "emp_id", "period", "bench", "days"],
+      },
+    };
+  }
+  if (mode === "staff_document") {
+    return {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING, description: "Employee full name printed in the table." },
+          emp_id: { type: Type.STRING, description: "Employee ID/badge number if printed, else empty string." },
+          phone: { type: Type.STRING, description: "Phone or mobile number if printed, else empty string." },
+          email: { type: Type.STRING, description: "Email address if printed, else empty string." },
+          section: { type: Type.STRING, description: "Lab section/department (e.g. CORE LAB, BLOOD BANK, ADMINISTRATION)." },
+          role: { type: Type.STRING, description: "Role/classification: staff, head_section, supervisor, or director." },
+          scfhsLicenseNo: { type: Type.STRING, description: "SCFHS license/registration number if printed, else empty string." },
+          scfhsExpiry: { type: Type.STRING, description: "SCFHS expiry date if printed (YYYY-MM-DD), else empty string." },
+        },
+        required: ["name", "emp_id", "phone", "email", "section", "role"],
       },
     };
   }
@@ -411,10 +430,17 @@ export function buildSystemPromptForMode(payload: AiAnalyzePayload): string {
       "لا تخمن أي رقم تسلسلي أو اسم موديل غير ظاهر في الصورة؛ اترك الحقل فارغاً \"\" إن لم يكن مقروءاً."
     );
   }
-  if (payload.mode === "schedule_photo") {
+  if (payload.mode === "schedule_photo" || payload.mode === "schedule_document") {
     return (
-      "اقرأ جدول المناوبات/الشفتات الظاهر في الصورة واستخرج الصفوف الفعلية فقط كمصفوفة JSON: [{name, emp_id, period, bench, days}].\n" +
-      "لا تقم باختراع أسماء موظفين غير موجودة في الصورة."
+      "اقرأ ملف/صورة جدول الموظفين والمناوبات بالكامل واستخرج الصفوف الفعلية فقط كمصفوفة JSON: [{name, emp_id, period, bench, days}].\n" +
+      "إذا كان الجدول بصيغة مصفوفة شهرية (الأيام في الأعمدة 1-31 والموظفون في الصفوف)، اجمع أيام كل وردية لنفس الموظف في صف واحد واضح (مع تجاهل أيام الإجازة OFF/راحة).\n" +
+      "لا تقم باختراع أسماء موظفين غير موجودة في الملف."
+    );
+  }
+  if (payload.mode === "staff_document") {
+    return (
+      "اقرأ جدول بيانات الموظفين الظاهر في المستند واستخرج الصفوف الفعلية فقط كمصفوفة JSON: [{name, emp_id, phone, email, section, role, scfhsLicenseNo, scfhsExpiry}].\n" +
+      "استخدم role من القيم: staff أو head_section أو supervisor أو director. لا تقم باختراع أسماء أو أرقام غير موجودة في المستند."
     );
   }
   if (payload.mode === "clinical_live_analysis") {
@@ -803,7 +829,7 @@ export function normalizeExtractedVisionData(
     };
   }
 
-  if (mode === "schedule_photo") {
+  if (mode === "schedule_photo" || mode === "schedule_document") {
     if (!Array.isArray(rawData)) return [];
     return rawData
       .filter((row) => row && typeof row === "object" && String((row as Record<string, unknown>).name || "").trim())
@@ -815,6 +841,25 @@ export function normalizeExtractedVisionData(
           period: String(r.period || "").trim(),
           bench: String(r.bench || "").trim(),
           days: String(r.days || "").trim(),
+        };
+      });
+  }
+
+  if (mode === "staff_document") {
+    if (!Array.isArray(rawData)) return [];
+    return rawData
+      .filter((row) => row && typeof row === "object" && String((row as Record<string, unknown>).name || "").trim())
+      .map((row) => {
+        const r = row as Record<string, unknown>;
+        return {
+          name: String(r.name || "").trim(),
+          emp_id: String(r.emp_id || "").trim(),
+          phone: String(r.phone || "").trim(),
+          email: String(r.email || "").trim(),
+          section: String(r.section || "CORE LAB").trim() || "CORE LAB",
+          role: String(r.role || "staff").trim() || "staff",
+          scfhsLicenseNo: String(r.scfhsLicenseNo || "").trim(),
+          scfhsExpiry: String(r.scfhsExpiry || "").trim(),
         };
       });
   }
@@ -863,10 +908,15 @@ export async function runTechnoLabGemini(payload: AiAnalyzePayload): Promise<AiA
     }
   }
 
+  const isDocumentExtractionMode =
+    payload.mode === "schedule_document" ||
+    payload.mode === "staff_document";
+
   const isVisionMode =
     payload.mode === "reagent_box" ||
     payload.mode === "device_photo" ||
-    payload.mode === "schedule_photo";
+    payload.mode === "schedule_photo" ||
+    isDocumentExtractionMode;
 
   const hasImagePayload = typeof payload.imageBase64 === "string" && payload.imageBase64.trim().length > 0;
   const apiKey = process.env.GEMINI_API_KEY;
@@ -908,7 +958,9 @@ export async function runTechnoLabGemini(payload: AiAnalyzePayload): Promise<AiA
     const detectedMime = dataUrlMatch?.[1] || payload.mimeType || "image/jpeg";
     const rawB64 = (dataUrlMatch?.[2] || payload.imageBase64.replace(/^data:[^;]+;base64,/, "")).trim();
     const estimatedBytes = Math.floor((rawB64.length * 3) / 4);
-    if (isVisionMode && estimatedBytes < 1500) {
+    const isPdfDoc = detectedMime.toLowerCase().includes("pdf") || isDocumentExtractionMode;
+    const minBytesThreshold = isPdfDoc ? 180 : 1500;
+    if (isVisionMode && estimatedBytes < minBytesThreshold) {
       if (payload.mode === "reagent_box" && payload.detectedBarcode) {
         const gs1 = parseGs1Barcode(payload.detectedBarcode);
         if (gs1.barcode || gs1.lot || gs1.expiry || gs1.gtin) {
@@ -974,6 +1026,11 @@ export async function runTechnoLabGemini(payload: AiAnalyzePayload): Promise<AiA
             { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 8_500 },
             { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 6_500 },
           ]
+        : isDocumentExtractionMode
+          ? [
+              { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000 },
+              { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12_000 },
+            ]
         : isVisionMode
           ? [
               { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 6_500 },
@@ -985,7 +1042,9 @@ export async function runTechnoLabGemini(payload: AiAnalyzePayload): Promise<AiA
             ];
 
     const schema = getSchemaForVisionMode(payload.mode);
-    const systemInst = isVisionMode
+    const systemInst = isDocumentExtractionMode || payload.mode === "schedule_photo"
+      ? "Expert clinical laboratory HR and duty-roster document extractor. Read ONLY the exact printed staff names, employee IDs, shift timings, bench/section assignments, days, phones, emails, and roles visible in THIS document or image. Return strict JSON only; never invent names."
+      : isVisionMode
       ? "Expert clinical and analytical laboratory reagent, solution, bottle, vial, and kit vision extractor. Read ONLY the exact printed details visible on THIS photographed product (product title, manufacturer text/logo, REF/Catalog code, [LOT], EXP, GTIN/barcode, storage temperature, analyzer platform, reagent type, volume/pack/tests, and a brief Arabic note). Return strict JSON only; never guess or substitute a different reagent."
       : "أنت المساعد الذكي ومحرك التحكم (AI Autopilot) لنظام TechnoLabs في مختبر مستشفى الحياة أبها. أجب باللغة العربية الطبية الدقيقة وفق معايير CBAHI و CAP و CLIA 2024.";
 

@@ -120,6 +120,8 @@
     fridgeHistory: ["fridges", "adminReports"],
     suppliers: ["suppliers", "inventory"],
     schedules: ["schedules"],
+    shifts: ["schedules"],
+    scheduleFiles: ["schedules"],
     staff: ["schedules", "adminReports"],
     policies: ["policies", "smartAudit"],
     kpis: ["qualityKpi", "adminReports", "smartAudit"],

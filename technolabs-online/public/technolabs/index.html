@@ -36,6 +36,7 @@
   <script src="/technolabs/staff-role-tasks.js?v=1.0"></script>
   <script src="/technolabs/kpi-csv-import.js?v=1.0"></script>
   <script src="/technolabs/device-csv-import.js?v=1.0"></script>
+  <script src="/technolabs/staff-schedule-import.js?v=1.0"></script>
   <script src="/technolabs/lot-verification-rows.js?v=1.1"></script>
   <script src="/technolabs/kpi-threshold.js?v=1.0"></script>
   <script src="/technolabs/audit-log-filter.js?v=1.0"></script>
@@ -968,6 +969,10 @@
               <i class="fa-solid fa-plus"></i>
               <span>+ تعيين شفت لموظف</span>
             </button>
+            <button type="button" id="openScheduleFileImportBtn" onclick="requirePermission('shifts_edit', () => openScheduleFileImportModal())" class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer">
+              <i class="fa-solid fa-file-import"></i>
+              <span>إضافة جدول (PDF / Excel)</span>
+            </button>
             <button onclick="approveScheduleRoleCheck()" class="px-3.5 py-2 rounded-xl bg-purple-600 text-white font-black text-xs flex items-center gap-1.5">
               <i class="fa-solid fa-bullhorn"></i>
               <span>اعتماد ونشر الجدول</span>
@@ -984,6 +989,18 @@
               <input type="file" accept="image/*" class="hidden" onchange="importShiftsAI(event)" />
             </label>
           </div>
+        </div>
+
+        <div id="scheduleAttachedFilesSection" class="hidden rounded-2xl border border-teal-200 bg-teal-50/50 p-3.5 space-y-2.5 no-print">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs font-black text-teal-900">
+              <i class="fa-solid fa-folder-open text-teal-600"></i>
+              <span>ملفات جداول الموظفين المرفقة (PDF / Excel)</span>
+              <span id="scheduleAttachedFilesCountBadge" class="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 font-mono text-[11px]">0</span>
+            </div>
+            <span class="text-[11px] font-bold text-teal-700">محفوظة بدون حذف أو استبدال للبيانات السابقة</span>
+          </div>
+          <div id="scheduleAttachedFilesList" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
         </div>
 
         <div class="flex items-center justify-between px-1">
@@ -4449,6 +4466,11 @@
                 <i class="fa-solid fa-list-check"></i>
                 <span>إدارة مهام Head Section</span>
               </button>
+              <button type="button" id="openStaffFileImportBtn" style="display:none;" onclick="openStaffFileImportModal()"
+                class="hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs shadow-xs transition cursor-pointer">
+                <i class="fa-solid fa-file-import"></i>
+                <span>إضافة جدول موظفين (PDF / Excel)</span>
+              </button>
             </div>
           </div>
         </div>
@@ -4492,6 +4514,167 @@
             <tbody id="fullStaffTableBody" class="divide-y divide-slate-100 font-bold bg-white"></tbody>
           </table>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- نافذة إضافة جدول الموظفين والشفتات بصيغة PDF أو Excel (دون حذف أي شيء) -->
+  <div id="scheduleFileImportModal" class="fixed inset-0 z-50 modal-backdrop hidden items-center justify-center p-3 overflow-y-auto">
+    <div class="bg-white rounded-3xl max-w-3xl w-full p-5 shadow-2xl border border-slate-200 my-auto max-h-[92vh] overflow-y-auto space-y-4 text-xs">
+      <div class="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="text-base font-black text-slate-800 flex items-center gap-2">
+            <i class="fa-solid fa-file-import text-teal-600"></i>
+            <span>إضافة جدول الموظفين والشفتات (PDF / Excel)</span>
+          </h3>
+          <p class="text-[11px] text-slate-500 font-semibold mt-0.5">
+            ارفع ملف PDF أو Excel (.xlsx / .xls / .csv) لإضافة جدول الموظفين والشفتات وحفظ نسخة من الملف للعرض والتحميل.
+          </p>
+        </div>
+        <button type="button" onclick="closeModal('scheduleFileImportModal')" aria-label="إغلاق نافذة إضافة جدول الموظفين" class="text-slate-400 hover:text-slate-700 text-xl cursor-pointer">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex items-center gap-2.5 text-emerald-900 font-bold">
+        <i class="fa-solid fa-shield-check text-emerald-600 text-base shrink-0"></i>
+        <span>وضع الإضافة الآمن مفعّل: سيتم إضافة الصفوف والملف الجديد فقط <strong>من دون حذف أو استبدال أي شفتات أو ملفات حالية</strong>.</span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label class="cursor-pointer rounded-2xl border-2 border-dashed border-teal-300 bg-teal-50/70 hover:bg-teal-100/70 p-3.5 flex flex-col items-center justify-center gap-1.5 text-teal-900 font-black transition text-center">
+          <div class="flex items-center gap-2 text-sm">
+            <i class="fa-solid fa-file-pdf text-rose-600"></i>
+            <i class="fa-solid fa-file-excel text-emerald-600"></i>
+            <span>اختيار ملف PDF أو Excel</span>
+          </div>
+          <span class="text-[10px] font-semibold text-teal-700">يدعم PDF و .xlsx و .xls و .csv (بما في ذلك الجداول الشهرية)</span>
+          <input id="scheduleFileImportInput" type="file" accept=".pdf,.xlsx,.xls,.csv,.tsv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" class="hidden" onchange="handleScheduleFileSelect(event)" />
+        </label>
+
+        <button type="button" onclick="downloadScheduleExcelTemplate()" class="rounded-2xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 p-3.5 flex flex-col items-center justify-center gap-1.5 text-emerald-900 font-black transition cursor-pointer text-center">
+          <div class="flex items-center gap-2 text-sm">
+            <i class="fa-solid fa-file-arrow-down text-emerald-600"></i>
+            <span>تحميل نموذج Excel جاهز (.csv)</span>
+          </div>
+          <span class="text-[10px] font-semibold text-emerald-700">قالب جاهز بأعمدة الموظف والرقم الوظيفي والشفت والقسم والأيام</span>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+        <div>
+          <label for="scheduleFileTitleInput" class="block font-black text-slate-700 mb-1">عنوان / شهر الجدول (للحفظ والعرض):</label>
+          <input id="scheduleFileTitleInput" type="text" placeholder="مثال: جدول موظفي المختبر - يناير 2027" class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-bold text-slate-800 focus:outline-none focus:border-teal-500" />
+        </div>
+        <label class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer select-none mt-4 sm:mt-5">
+          <input id="scheduleKeepAttachmentCheckbox" type="checkbox" checked class="w-4 h-4 accent-teal-600" onchange="updateScheduleImportConfirmState()" />
+          <span class="font-bold text-slate-700">الاحتفاظ بالملف الأصلي (PDF / Excel) مرفقاً للعرض والتحميل</span>
+        </label>
+      </div>
+
+      <div id="scheduleFileImportStatusBox" class="hidden rounded-2xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-sky-900 font-bold flex items-center gap-2"></div>
+
+      <div id="scheduleFilePreviewContainer" class="hidden space-y-2.5">
+        <div id="scheduleFilePreviewSummary" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center"></div>
+        <div id="scheduleFilePreviewWarnings" class="hidden rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-amber-900 text-[11px] font-bold space-y-1"></div>
+        <div class="max-h-56 overflow-auto rounded-2xl border border-slate-200">
+          <table class="w-full text-right text-[11px]">
+            <thead class="bg-slate-100 text-slate-700 font-black sticky top-0">
+              <tr>
+                <th class="px-2.5 py-2">الموظف</th>
+                <th class="px-2.5 py-2">الرقم الوظيفي</th>
+                <th class="px-2.5 py-2">الشفت والأوقات</th>
+                <th class="px-2.5 py-2">القسم المكلف به</th>
+                <th class="px-2.5 py-2">الأيام</th>
+                <th class="px-2.5 py-2">الحالة</th>
+              </tr>
+            </thead>
+            <tbody id="scheduleFilePreviewTableBody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+        <button id="scheduleFileImportConfirmBtn" type="button" disabled onclick="commitScheduleFileImport()" class="flex-1 py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-black flex items-center justify-center gap-1.5 shadow transition cursor-pointer">
+          <i class="fa-solid fa-plus-circle"></i>
+          <span>إضافة إلى جدول الموظفين (من دون حذف أي شيء)</span>
+        </button>
+        <button type="button" onclick="closeModal('scheduleFileImportModal')" class="px-4 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-600 hover:bg-slate-50 cursor-pointer">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- نافذة استيراد جدول بيانات الموظفين إلى دليل الموظفين (PDF / Excel) من دون حذف أي موظف -->
+  <div id="staffFileImportModal" class="fixed inset-0 z-[60] modal-backdrop hidden items-center justify-center p-3 overflow-y-auto">
+    <div class="bg-white rounded-3xl max-w-3xl w-full p-5 shadow-2xl border border-slate-200 my-auto max-h-[92vh] overflow-y-auto space-y-4 text-xs">
+      <div class="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="text-base font-black text-slate-800 flex items-center gap-2">
+            <i class="fa-solid fa-users-viewfinder text-teal-600"></i>
+            <span>إضافة جدول بيانات الموظفين (PDF / Excel)</span>
+          </h3>
+          <p class="text-[11px] text-slate-500 font-semibold mt-0.5">
+            استورد قائمة الموظفين من ملف PDF أو Excel (.xlsx / .xls / .csv) لإضافة الموظفين الجدد إلى قاعدة البيانات تلقائياً.
+          </p>
+        </div>
+        <button type="button" onclick="closeModal('staffFileImportModal')" aria-label="إغلاق نافذة استيراد الموظفين" class="text-slate-400 hover:text-slate-700 text-xl cursor-pointer">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex items-center gap-2.5 text-emerald-900 font-bold">
+        <i class="fa-solid fa-shield-check text-emerald-600 text-base shrink-0"></i>
+        <span>وضع الإضافة الآمن: سيتم إضافة الموظفين الجدد فقط <strong>من دون حذف أو تعديل أي موظف حالي</strong>.</span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label class="cursor-pointer rounded-2xl border-2 border-dashed border-teal-300 bg-teal-50/70 hover:bg-teal-100/70 p-3.5 flex flex-col items-center justify-center gap-1.5 text-teal-900 font-black transition text-center">
+          <div class="flex items-center gap-2 text-sm">
+            <i class="fa-solid fa-file-pdf text-rose-600"></i>
+            <i class="fa-solid fa-file-excel text-emerald-600"></i>
+            <span>اختيار ملف PDF أو Excel للموظفين</span>
+          </div>
+          <span class="text-[10px] font-semibold text-teal-700">يدعم PDF و .xlsx و .xls و .csv</span>
+          <input id="staffFileImportInput" type="file" accept=".pdf,.xlsx,.xls,.csv,.tsv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" class="hidden" onchange="handleStaffFileSelect(event)" />
+        </label>
+
+        <button type="button" onclick="downloadStaffExcelTemplate()" class="rounded-2xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 p-3.5 flex flex-col items-center justify-center gap-1.5 text-emerald-900 font-black transition cursor-pointer text-center">
+          <div class="flex items-center gap-2 text-sm">
+            <i class="fa-solid fa-file-arrow-down text-emerald-600"></i>
+            <span>تحميل نموذج بيانات الموظفين (.csv)</span>
+          </div>
+          <span class="text-[10px] font-semibold text-emerald-700">الاسم، الرقم الوظيفي، الجوال، البريد، القسم، التصنيف، الهيئة</span>
+        </button>
+      </div>
+
+      <div id="staffFileImportStatusBox" class="hidden rounded-2xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-sky-900 font-bold flex items-center gap-2"></div>
+
+      <div id="staffFilePreviewContainer" class="hidden space-y-2.5">
+        <div id="staffFilePreviewSummary" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center"></div>
+        <div id="staffFilePreviewWarnings" class="hidden rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-amber-900 text-[11px] font-bold space-y-1"></div>
+        <div class="max-h-56 overflow-auto rounded-2xl border border-slate-200">
+          <table class="w-full text-right text-[11px]">
+            <thead class="bg-slate-100 text-slate-700 font-black sticky top-0">
+              <tr>
+                <th class="px-2.5 py-2">الاسم</th>
+                <th class="px-2.5 py-2">الرقم الوظيفي</th>
+                <th class="px-2.5 py-2">الجوال</th>
+                <th class="px-2.5 py-2">القسم</th>
+                <th class="px-2.5 py-2">التصنيف</th>
+                <th class="px-2.5 py-2">الحالة</th>
+              </tr>
+            </thead>
+            <tbody id="staffFilePreviewTableBody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+        <button id="staffFileImportConfirmBtn" type="button" disabled onclick="commitStaffFileImport()" class="flex-1 py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-black flex items-center justify-center gap-1.5 shadow transition cursor-pointer">
+          <i class="fa-solid fa-user-plus"></i>
+          <span>إضافة الموظفين الجدد (من دون حذف أي شيء)</span>
+        </button>
+        <button type="button" onclick="closeModal('staffFileImportModal')" class="px-4 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-600 hover:bg-slate-50 cursor-pointer">إلغاء</button>
       </div>
     </div>
   </div>
@@ -5489,6 +5672,7 @@
       fridges: DEFAULT_FRIDGES,
       suppliers: DEFAULT_SUPPLIERS,
       shifts: [],
+      scheduleFiles: [],
       policies: DEFAULT_POLICIES,
       refRanges: DEFAULT_REF_RANGES,
       comprehensiveReports: [
@@ -5603,6 +5787,8 @@
     function ensureExtendedLabState(s) {
       if (!s || typeof s !== "object") return;
       if (!Array.isArray(s.staff)) s.staff = [];
+      if (!Array.isArray(s.shifts)) s.shifts = [];
+      if (!Array.isArray(s.scheduleFiles)) s.scheduleFiles = [];
       if (!s.staffPasswords || typeof s.staffPasswords !== "object") s.staffPasswords = {};
       if (!s.barcodeCatalog || typeof s.barcodeCatalog !== "object") s.barcodeCatalog = {};
       if (!Array.isArray(s.dispenseHistory)) s.dispenseHistory = [];
@@ -7385,6 +7571,7 @@
       toggleFlexEl(document.getElementById("auditLogHeaderBtn"), isJamalAdmin);
       toggleBlockEl(document.getElementById("lotClearArchiveBtn"), isJamalAdmin, "inline-block");
       toggleBlockEl(document.getElementById("staffAdminAddForm"), isJamalAdmin, "grid");
+      toggleBlockEl(document.getElementById("openStaffFileImportBtn"), isJamalAdmin, "inline-flex");
       toggleBlockEl(document.getElementById("staffActionsColHeader"), isJamalAdmin, "table-cell");
 
       // أدوات التحكم الكامل وسحب تقارير الـ KPI لجمال فقط + مصفوفة الكفاءة للمشرفين والمدير وجمال
@@ -11233,6 +11420,9 @@
     }
 
     function renderSchedules() {
+      if (typeof renderScheduleAttachedFiles === "function") {
+        renderScheduleAttachedFiles();
+      }
       const tbody = document.getElementById("shiftsTableBody");
       if (state.shifts.length === 0) {
         tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-slate-400">لا توجد شفتات مسجلة حالياً.</td></tr>`;
@@ -11335,6 +11525,653 @@
       } finally {
         clearTimeout(timerId);
         if (inputEl) inputEl.value = "";
+      }
+    }
+
+    // 6.1 إضافة جدول الموظفين والشفتات بصيغة PDF أو Excel (من دون حذف أي شيء)
+    let pendingScheduleImportCtx = null;
+    let pendingStaffImportCtx = null;
+
+    function formatFileSizeAr(bytes) {
+      const b = Number(bytes) || 0;
+      if (b < 1024) return `${b} بايت`;
+      if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} كيلوبايت`;
+      return `${(b / (1024 * 1024)).toFixed(2)} ميجابايت`;
+    }
+
+    function openScheduleFileImportModal() {
+      pendingScheduleImportCtx = null;
+      const inputEl = document.getElementById("scheduleFileImportInput");
+      const titleEl = document.getElementById("scheduleFileTitleInput");
+      const keepCb = document.getElementById("scheduleKeepAttachmentCheckbox");
+      const statusBox = document.getElementById("scheduleFileImportStatusBox");
+      const previewWrap = document.getElementById("scheduleFilePreviewContainer");
+      const confirmBtn = document.getElementById("scheduleFileImportConfirmBtn");
+      if (inputEl) inputEl.value = "";
+      if (titleEl) titleEl.value = "";
+      if (keepCb) keepCb.checked = true;
+      if (statusBox) {
+        statusBox.classList.add("hidden");
+        statusBox.innerHTML = "";
+      }
+      if (previewWrap) previewWrap.classList.add("hidden");
+      if (confirmBtn) confirmBtn.disabled = true;
+      openModal("scheduleFileImportModal");
+    }
+
+    function downloadScheduleExcelTemplate() {
+      const helper = window.TechnoLabStaffScheduleImport;
+      const csvText = helper
+        ? helper.buildScheduleExcelTemplate()
+        : "\uFEFFالموظف,الرقم الوظيفي,الشفت والأوقات,القسم المكلف به,الأيام\n";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csvText], { type: "text/csv;charset=utf-8;" }));
+      a.download = "TechnoLab_Staff_Schedule_Template.csv";
+      a.click();
+      if (typeof showToast === "function") {
+        showToast("📥 تم تحميل نموذج Excel الجاهز لجدول الموظفين والشفتات", "fa-file-excel text-emerald-400", 3000);
+      }
+    }
+
+    function updateScheduleImportConfirmState() {
+      const confirmBtn = document.getElementById("scheduleFileImportConfirmBtn");
+      const keepCb = document.getElementById("scheduleKeepAttachmentCheckbox");
+      if (!confirmBtn) return;
+      if (!pendingScheduleImportCtx) {
+        confirmBtn.disabled = true;
+        return;
+      }
+      const hasRows = pendingScheduleImportCtx.mergeResult && pendingScheduleImportCtx.mergeResult.addedCount > 0;
+      const keepFile = keepCb ? keepCb.checked : true;
+      confirmBtn.disabled = !(hasRows || keepFile);
+    }
+
+    function renderScheduleImportPreview(ctx) {
+      const previewWrap = document.getElementById("scheduleFilePreviewContainer");
+      const summaryEl = document.getElementById("scheduleFilePreviewSummary");
+      const warningsEl = document.getElementById("scheduleFilePreviewWarnings");
+      const tbody = document.getElementById("scheduleFilePreviewTableBody");
+      if (!ctx || !previewWrap) return;
+
+      const res = ctx.mergeResult;
+      previewWrap.classList.remove("hidden");
+
+      if (summaryEl) {
+        summaryEl.innerHTML = `
+          <div class="rounded-xl bg-teal-50 border border-teal-200 p-2">
+            <div class="text-[10px] font-bold text-teal-700">صفوف جديدة ستُضاف</div>
+            <div class="text-base font-black text-teal-900 font-mono">${res.addedCount}</div>
+          </div>
+          <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-2">
+            <div class="text-[10px] font-bold text-emerald-700">الحالية محفوظة كما هي</div>
+            <div class="text-base font-black text-emerald-900 font-mono">${res.existingPreservedCount}</div>
+          </div>
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
+            <div class="text-[10px] font-bold text-slate-600">مكررة متجاهلة</div>
+            <div class="text-base font-black text-slate-800 font-mono">${res.duplicateCount}</div>
+          </div>
+          <div class="rounded-xl bg-indigo-50 border border-indigo-200 p-2">
+            <div class="text-[10px] font-bold text-indigo-700">نوع الملف</div>
+            <div class="text-xs font-black text-indigo-900 mt-1">${ctx.fileKind === "pdf" ? "PDF" : "Excel"} · ${tlEsc(formatFileSizeAr(ctx.sizeBytes))}</div>
+          </div>
+        `;
+      }
+
+      if (warningsEl) {
+        const allWarnings = [...(ctx.warnings || []), ...(res.warnings || [])].filter(Boolean);
+        if (allWarnings.length > 0) {
+          warningsEl.classList.remove("hidden");
+          warningsEl.innerHTML = allWarnings.map(w => `<div>• ${tlEsc(w)}</div>`).join("");
+        } else {
+          warningsEl.classList.add("hidden");
+          warningsEl.innerHTML = "";
+        }
+      }
+
+      if (tbody) {
+        const rows = (res.previewRows || []).slice(0, 60);
+        tbody.innerHTML = rows.length === 0
+          ? `<tr><td colspan="6" class="px-3 py-4 text-center text-slate-500 font-bold">لم تُستخرج صفوف تلقائياً من هذا الملف — يمكنك حفظ الملف الأصلي (PDF / Excel) مرفقاً مباشرة للعرض والتحميل.</td></tr>`
+          : rows.map(r => `
+            <tr class="hover:bg-slate-50 ${r.status === 'duplicate' ? 'opacity-65' : ''}">
+              <td class="px-2.5 py-2 font-black text-slate-800">${tlEsc(r.name)}</td>
+              <td class="px-2.5 py-2 font-mono text-sky-700">${tlEsc(r.emp_id)}</td>
+              <td class="px-2.5 py-2 text-slate-700">${tlEsc(r.period)}</td>
+              <td class="px-2.5 py-2 text-slate-700">${tlEsc(r.bench)}</td>
+              <td class="px-2.5 py-2 text-slate-700">${tlEsc(r.days)}</td>
+              <td class="px-2.5 py-2">
+                <span class="inline-block px-2 py-0.5 rounded-lg text-[10px] font-black ${r.status === 'new' ? 'bg-teal-100 text-teal-800' : 'bg-slate-200 text-slate-700'}">
+                  ${r.status === 'new' ? 'سيُضاف +' : 'موجود مسبقاً'}
+                </span>
+              </td>
+            </tr>
+          `).join("");
+      }
+
+      updateScheduleImportConfirmState();
+    }
+
+    async function extractScheduleRowsViaGeminiPdf(base64Data, mimeType) {
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), 22000);
+      try {
+        const res = await fetch(CLOUD_API, {
+          method: "POST",
+          credentials: "same-origin",
+          signal: controller.signal,
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            action: "ai_analyze",
+            mode: "schedule_document",
+            imageBase64: base64Data,
+            mimeType: mimeType || "application/pdf"
+          })
+        });
+        if (!res.ok) return { rows: [], note: "" };
+        const result = await res.json();
+        if (result && Array.isArray(result.data) && result.data.length > 0) {
+          return { rows: result.data, note: `تم تحليل ملف PDF بالذكاء الاصطناعي واستخراج (${result.data.length}) صفوف.` };
+        }
+        return { rows: [], note: (result && result.reply) || "" };
+      } catch {
+        return { rows: [], note: "" };
+      } finally {
+        clearTimeout(timerId);
+      }
+    }
+
+    async function handleScheduleFileSelect(event) {
+      const inputEl = event && event.target ? event.target : null;
+      const file = inputEl && inputEl.files ? inputEl.files[0] : null;
+      if (!file) return;
+
+      const helper = window.TechnoLabStaffScheduleImport;
+      if (!helper) return;
+
+      const fileKind = helper.detectFileKind(file.name, file.type);
+      if (fileKind === "unknown") {
+        if (typeof showToast === "function") {
+          showToast("⚠️ يرجى اختيار ملف بصيغة PDF أو Excel (.xlsx / .xls / .csv).", "fa-triangle-exclamation text-amber-400", 3800);
+        }
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        if (typeof showToast === "function") {
+          showToast("⚠️ حجم الملف يتجاوز الحد الأقصى المسموح (10 ميجابايت).", "fa-triangle-exclamation text-amber-400", 3800);
+        }
+        return;
+      }
+
+      const titleEl = document.getElementById("scheduleFileTitleInput");
+      if (titleEl && !titleEl.value.trim()) {
+        titleEl.value = file.name.replace(/\.[^.]+$/, "");
+      }
+
+      const statusBox = document.getElementById("scheduleFileImportStatusBox");
+      if (statusBox) {
+        statusBox.classList.remove("hidden");
+        statusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-sky-600"></i><span>جاري قراءة وتحليل الملف (${tlEsc(file.name)})...</span>`;
+      }
+
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const warnings = [];
+        let candidates = [];
+        let sheetSummary = "";
+
+        if (fileKind === "pdf") {
+          let aiRows = [];
+          // Try Gemini AI extraction for PDFs up to 2.8 MB (fits cleanly inside JSON API payload limit)
+          if (bytes.byteLength <= 2.8 * 1024 * 1024) {
+            if (statusBox) {
+              statusBox.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles text-indigo-600 fa-pulse"></i><span>جاري قراءة جدول الموظفين من ملف PDF بالذكاء الاصطناعي...</span>`;
+            }
+            const b64 = helper.bytesToBase64(bytes);
+            const aiRes = await extractScheduleRowsViaGeminiPdf(b64, "application/pdf");
+            aiRows = aiRes.rows || [];
+            if (aiRes.note && aiRows.length === 0) warnings.push(aiRes.note);
+          } else {
+            warnings.push("حجم ملف PDF أكبر من 2.8 ميجابايت؛ سيتم إرفاق الملف الأصلي مباشرة للعرض والتحميل ويمكنك استخراج الصفوف من نسخة أصغر أو ملف Excel.");
+          }
+
+          if (aiRows.length > 0) {
+            candidates = aiRows;
+            sheetSummary = `PDF AI (${aiRows.length} صف)`;
+          } else {
+            const parsedPdf = await helper.parseTabularFileBytes(bytes, file.name, "application/pdf");
+            if (parsedPdf.rows.length > 0) {
+              const gridRes = helper.parseShiftRowsFromGrid(parsedPdf.rows, state.staff || []);
+              candidates = gridRes.candidates;
+              sheetSummary = `PDF Text (${candidates.length} صف)`;
+            } else if (warnings.length === 0 && parsedPdf.warnings.length > 0) {
+              warnings.push(...parsedPdf.warnings);
+            }
+          }
+        } else {
+          const parsed = await helper.parseTabularFileBytes(bytes, file.name, file.type);
+          if (parsed.warnings && parsed.warnings.length > 0) warnings.push(...parsed.warnings);
+          if (parsed.rows.length > 0) {
+            const gridRes = helper.parseShiftRowsFromGrid(parsed.rows, state.staff || []);
+            candidates = gridRes.candidates;
+            if (gridRes.warnings && gridRes.warnings.length > 0) warnings.push(...gridRes.warnings);
+            const sheetLabel = parsed.sheetNames && parsed.sheetNames.length > 0 ? parsed.sheetNames.join("، ") : "Excel";
+            sheetSummary = `${sheetLabel} (${candidates.length} صف${gridRes.mode === "matrix" ? " · مصفوفة شهرية" : ""})`;
+          }
+        }
+
+        const mergeResult = helper.appendShiftsWithoutDeleting(state.shifts || [], candidates, {
+          sourceFile: file.name,
+          existingStaff: state.staff || []
+        });
+
+        pendingScheduleImportCtx = {
+          file,
+          bytes,
+          fileName: file.name,
+          fileKind,
+          mimeType: file.type || (fileKind === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+          sizeBytes: file.size,
+          sheetSummary,
+          warnings,
+          mergeResult
+        };
+
+        if (statusBox) {
+          statusBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i><span>تم فحص الملف (${tlEsc(file.name)}) بنجاح — جاهز للإضافة من دون حذف أي بيانات حالية.</span>`;
+        }
+        renderScheduleImportPreview(pendingScheduleImportCtx);
+      } catch (err) {
+        if (statusBox) {
+          statusBox.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-rose-600"></i><span>تعذر قراءة الملف: ${tlEsc(err && err.message ? err.message : "خطأ غير متوقع")}</span>`;
+        }
+      }
+    }
+
+    async function commitScheduleFileImport() {
+      const helper = window.TechnoLabStaffScheduleImport;
+      if (!helper || !pendingScheduleImportCtx) return;
+
+      const ctx = pendingScheduleImportCtx;
+      const keepCb = document.getElementById("scheduleKeepAttachmentCheckbox");
+      const keepAttachment = keepCb ? keepCb.checked : true;
+      const titleInput = document.getElementById("scheduleFileTitleInput");
+      const title = (titleInput && titleInput.value.trim()) || ctx.fileName.replace(/\.[^.]+$/, "") || "جدول الموظفين";
+
+      // 1. Strictly non-destructive shift append
+      const freshMerge = helper.appendShiftsWithoutDeleting(state.shifts || [], ctx.mergeResult.previewRows, {
+        sourceFile: ctx.fileName,
+        existingStaff: state.staff || []
+      });
+      state.shifts = freshMerge.shifts;
+
+      // 2. Strictly non-destructive original PDF/Excel file attachment
+      let attachedSaved = false;
+      if (keepAttachment) {
+        if (!Array.isArray(state.scheduleFiles)) state.scheduleFiles = [];
+        const fileId = `schfile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const storageMode = helper.decideAttachmentStorageMode(state.scheduleFiles, ctx.sizeBytes);
+        const record = {
+          id: fileId,
+          title,
+          fileName: ctx.fileName,
+          fileType: ctx.fileKind,
+          mimeType: ctx.mimeType,
+          sizeBytes: ctx.sizeBytes,
+          uploadedAt: new Date().toISOString(),
+          uploadedBy: `${state.activeUser?.name || "موظف"} (${state.activeUser?.emp_id || "-"})`,
+          extractedRowsCount: freshMerge.addedCount,
+          sheetSummary: ctx.sheetSummary || (ctx.fileKind === "pdf" ? "ملف PDF مرفق" : "ملف Excel مرفق"),
+          storageMode
+        };
+
+        if (storageMode === "inline") {
+          record.dataBase64 = helper.bytesToBase64(ctx.bytes);
+        } else {
+          try {
+            const blob = new Blob([ctx.bytes], { type: ctx.mimeType });
+            await helper.saveFileBlobToIdb(fileId, blob, ctx.fileName, ctx.mimeType);
+          } catch {
+            // Keep metadata record even if IndexedDB is unavailable in private browsing
+          }
+        }
+
+        state.scheduleFiles = helper.appendScheduleFileWithoutDeleting(state.scheduleFiles, record);
+        attachedSaved = true;
+      }
+
+      logAudit(
+        `إضافة جدول موظفين (${ctx.fileKind === "pdf" ? "PDF" : "Excel"}): ${title} — تمت إضافة (${freshMerge.addedCount}) صفوف جديدة${attachedSaved ? " مع حفظ الملف الأصلي" : ""} (دون حذف أي بيانات حالية)`
+      );
+      closeModal("scheduleFileImportModal");
+      pendingScheduleImportCtx = null;
+      saveState();
+
+      if (typeof showToast === "function") {
+        const msg = freshMerge.addedCount > 0
+          ? `✅ تمت إضافة (${freshMerge.addedCount}) شفتات جديدة${attachedSaved ? " وإرفاق الملف الأصلي" : ""} بنجاح دون حذف أي بيانات حالية`
+          : `✅ تم حفظ وإرفاق ملف جدول الموظفين (${title}) بنجاح للعرض والتحميل`;
+        showToast(msg, "fa-file-import text-emerald-400", 4200);
+      }
+    }
+
+    function renderScheduleAttachedFiles() {
+      const section = document.getElementById("scheduleAttachedFilesSection");
+      const listEl = document.getElementById("scheduleAttachedFilesList");
+      const badgeEl = document.getElementById("scheduleAttachedFilesCountBadge");
+      if (!section || !listEl) return;
+
+      const files = Array.isArray(state.scheduleFiles) ? state.scheduleFiles : [];
+      if (files.length === 0) {
+        section.classList.add("hidden");
+        listEl.innerHTML = "";
+        if (badgeEl) badgeEl.textContent = "0";
+        return;
+      }
+
+      section.classList.remove("hidden");
+      if (badgeEl) badgeEl.textContent = String(files.length);
+      const canEditShifts = typeof hasPermission === "function" ? hasPermission("shifts_edit") : isJamalAdminUser();
+
+      listEl.innerHTML = files.map(f => {
+        const isPdf = f.fileType === "pdf";
+        const iconCls = isPdf ? "fa-file-pdf text-rose-600 bg-rose-50 border-rose-200" : "fa-file-excel text-emerald-600 bg-emerald-50 border-emerald-200";
+        const dateStr = f.uploadedAt ? new Date(f.uploadedAt).toLocaleDateString("ar-SA") : "-";
+        const safeId = tlEsc(f.id);
+        return `
+          <div class="rounded-2xl bg-white border border-slate-200 p-3 shadow-xs flex flex-col justify-between gap-2.5">
+            <div class="flex items-start gap-2.5">
+              <div class="w-10 h-10 rounded-xl border flex items-center justify-center text-lg shrink-0 ${iconCls}">
+                <i class="fa-solid ${isPdf ? 'fa-file-pdf' : 'fa-file-excel'}"></i>
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="font-black text-slate-800 text-xs truncate" title="${tlEsc(f.title)}">${tlEsc(f.title)}</div>
+                <div class="text-[10px] text-slate-500 font-semibold truncate" dir="ltr" title="${tlEsc(f.fileName)}">${tlEsc(f.fileName)}</div>
+                <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-bold text-slate-500">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">${isPdf ? 'PDF' : 'Excel'}</span>
+                  <span>${tlEsc(formatFileSizeAr(f.sizeBytes))}</span>
+                  ${Number(f.extractedRowsCount) > 0 ? `<span class="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">+${Number(f.extractedRowsCount)} صف</span>` : ''}
+                </div>
+                <div class="text-[10px] text-slate-400 mt-0.5 truncate">بواسطة: ${tlEsc(f.uploadedBy || "-")} · ${tlEsc(dateStr)}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
+              ${isPdf ? `
+                <button type="button" onclick="viewAttachedScheduleFile('${safeId}')" class="flex-1 py-1.5 px-2 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[11px] font-black cursor-pointer transition">
+                  <i class="fa-solid fa-eye ml-1"></i>عرض PDF
+                </button>
+              ` : ""}
+              <button type="button" onclick="downloadAttachedScheduleFile('${safeId}')" class="flex-1 py-1.5 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-black cursor-pointer transition">
+                <i class="fa-solid fa-download ml-1"></i>تحميل
+              </button>
+              ${canEditShifts ? `
+                <button type="button" onclick="requirePermission('shifts_edit', () => archiveAttachedScheduleFile('${safeId}'))" class="py-1.5 px-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-black cursor-pointer transition" title="أرشفة الملف">
+                  <i class="fa-solid fa-box-archive"></i>
+                </button>
+              ` : ""}
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function resolveAttachedScheduleBlob(fileRecord) {
+      const helper = window.TechnoLabStaffScheduleImport;
+      if (!helper || !fileRecord) return null;
+      if (fileRecord.storageMode === "inline" && fileRecord.dataBase64) {
+        return helper.base64ToBlob(fileRecord.dataBase64, fileRecord.mimeType);
+      }
+      try {
+        return await helper.readFileBlobFromIdb(fileRecord.id);
+      } catch {
+        return null;
+      }
+    }
+
+    async function viewAttachedScheduleFile(fileId) {
+      const target = (state.scheduleFiles || []).find(f => String(f.id) === String(fileId));
+      if (!target) return;
+      const blob = await resolveAttachedScheduleBlob(target);
+      if (!blob) {
+        if (typeof showToast === "function") {
+          showToast("⚠️ هذا الملف محفوظ محلياً على الجهاز الذي تم الرفع منه فقط (حجمه أكبر من 350 كيلوبايت).", "fa-circle-info text-amber-400", 4200);
+        }
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    async function downloadAttachedScheduleFile(fileId) {
+      const target = (state.scheduleFiles || []).find(f => String(f.id) === String(fileId));
+      if (!target) return;
+      const blob = await resolveAttachedScheduleBlob(target);
+      if (!blob) {
+        if (typeof showToast === "function") {
+          showToast("⚠️ هذا الملف محفوظ محلياً على الجهاز الذي تم الرفع منه فقط (حجمه أكبر من 350 كيلوبايت).", "fa-circle-info text-amber-400", 4200);
+        }
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = target.fileName || `${target.title || "schedule"}.${target.fileType === "pdf" ? "pdf" : "xlsx"}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+
+    function archiveAttachedScheduleFile(fileId) {
+      const target = (state.scheduleFiles || []).find(f => String(f.id) === String(fileId));
+      if (!target) return;
+      archiveDeletedRecord("scheduleFiles", "ملفات جدول الموظفين", `${target.title} (${target.fileName})`, target);
+      state.scheduleFiles = (state.scheduleFiles || []).filter(f => String(f.id) !== String(fileId));
+      logAudit(`أرشفة ملف جدول الموظفين: ${target.title}`);
+      saveState();
+    }
+
+    // 6.2 استيراد جدول بيانات الموظفين إلى دليل الموظفين (PDF / Excel) من دون حذف أي موظف
+    function openStaffFileImportModal() {
+      if (!isJamalAdminUser()) {
+        return alert("⚠️ إضافة الموظفين بالجملة مخصصة لحساب جمال عسيري فقط.");
+      }
+      pendingStaffImportCtx = null;
+      const inputEl = document.getElementById("staffFileImportInput");
+      const statusBox = document.getElementById("staffFileImportStatusBox");
+      const previewWrap = document.getElementById("staffFilePreviewContainer");
+      const confirmBtn = document.getElementById("staffFileImportConfirmBtn");
+      if (inputEl) inputEl.value = "";
+      if (statusBox) {
+        statusBox.classList.add("hidden");
+        statusBox.innerHTML = "";
+      }
+      if (previewWrap) previewWrap.classList.add("hidden");
+      if (confirmBtn) confirmBtn.disabled = true;
+      openModal("staffFileImportModal");
+    }
+
+    function downloadStaffExcelTemplate() {
+      const helper = window.TechnoLabStaffScheduleImport;
+      const csvText = helper
+        ? helper.buildStaffExcelTemplate()
+        : "\uFEFFالاسم الكامل,الرقم الوظيفي,رقم الجوال,البريد الإلكتروني,القسم,التصنيف الوظيفي\n";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csvText], { type: "text/csv;charset=utf-8;" }));
+      a.download = "TechnoLab_Staff_Directory_Template.csv";
+      a.click();
+      if (typeof showToast === "function") {
+        showToast("📥 تم تحميل نموذج Excel الجاهز لجدول بيانات الموظفين", "fa-file-excel text-emerald-400", 3000);
+      }
+    }
+
+    async function extractStaffRowsViaGeminiPdf(base64Data, mimeType) {
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), 22000);
+      try {
+        const res = await fetch(CLOUD_API, {
+          method: "POST",
+          credentials: "same-origin",
+          signal: controller.signal,
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            action: "ai_analyze",
+            mode: "staff_document",
+            imageBase64: base64Data,
+            mimeType: mimeType || "application/pdf"
+          })
+        });
+        if (!res.ok) return { rows: [], note: "" };
+        const result = await res.json();
+        if (result && Array.isArray(result.data) && result.data.length > 0) {
+          return { rows: result.data, note: "" };
+        }
+        return { rows: [], note: (result && result.reply) || "" };
+      } catch {
+        return { rows: [], note: "" };
+      } finally {
+        clearTimeout(timerId);
+      }
+    }
+
+    async function handleStaffFileSelect(event) {
+      const inputEl = event && event.target ? event.target : null;
+      const file = inputEl && inputEl.files ? inputEl.files[0] : null;
+      if (!file) return;
+
+      const helper = window.TechnoLabStaffScheduleImport;
+      if (!helper) return;
+
+      const fileKind = helper.detectFileKind(file.name, file.type);
+      if (fileKind === "unknown") {
+        if (typeof showToast === "function") {
+          showToast("⚠️ يرجى اختيار ملف بصيغة PDF أو Excel (.xlsx / .xls / .csv).", "fa-triangle-exclamation text-amber-400", 3800);
+        }
+        return;
+      }
+
+      const statusBox = document.getElementById("staffFileImportStatusBox");
+      const previewWrap = document.getElementById("staffFilePreviewContainer");
+      const summaryEl = document.getElementById("staffFilePreviewSummary");
+      const warningsEl = document.getElementById("staffFilePreviewWarnings");
+      const tbody = document.getElementById("staffFilePreviewTableBody");
+      const confirmBtn = document.getElementById("staffFileImportConfirmBtn");
+
+      if (statusBox) {
+        statusBox.classList.remove("hidden");
+        statusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-sky-600"></i><span>جاري قراءة جدول الموظفين من (${tlEsc(file.name)})...</span>`;
+      }
+
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const warnings = [];
+        let candidates = [];
+
+        if (fileKind === "pdf") {
+          if (bytes.byteLength <= 2.8 * 1024 * 1024) {
+            const aiRes = await extractStaffRowsViaGeminiPdf(helper.bytesToBase64(bytes), "application/pdf");
+            if (aiRes.rows.length > 0) {
+              candidates = aiRes.rows;
+            } else if (aiRes.note) {
+              warnings.push(aiRes.note);
+            }
+          } else {
+            warnings.push("حجم ملف PDF أكبر من 2.8 ميجابايت؛ يرجى استخدام ملف أصغر أو نسخة Excel (.xlsx / .csv).");
+          }
+          if (candidates.length === 0) {
+            const parsedPdf = await helper.parseTabularFileBytes(bytes, file.name, "application/pdf");
+            if (parsedPdf.rows.length > 0) {
+              const staffGrid = helper.parseStaffRowsFromGrid(parsedPdf.rows);
+              candidates = staffGrid.candidates;
+            } else if (warnings.length === 0 && parsedPdf.warnings.length > 0) {
+              warnings.push(...parsedPdf.warnings);
+            }
+          }
+        } else {
+          const parsed = await helper.parseTabularFileBytes(bytes, file.name, file.type);
+          if (parsed.warnings && parsed.warnings.length > 0) warnings.push(...parsed.warnings);
+          if (parsed.rows.length > 0) {
+            const staffGrid = helper.parseStaffRowsFromGrid(parsed.rows);
+            candidates = staffGrid.candidates;
+            if (staffGrid.warnings && staffGrid.warnings.length > 0) warnings.push(...staffGrid.warnings);
+          }
+        }
+
+        const mergeResult = helper.appendStaffWithoutDeleting(state.staff || [], candidates);
+        pendingStaffImportCtx = { fileName: file.name, fileKind, warnings, mergeResult };
+
+        if (statusBox) {
+          statusBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i><span>تم تحليل الملف (${tlEsc(file.name)}) بنجاح — لن يتم حذف أو تعديل أي موظف حالي.</span>`;
+        }
+        if (previewWrap) previewWrap.classList.remove("hidden");
+        if (summaryEl) {
+          summaryEl.innerHTML = `
+            <div class="rounded-xl bg-teal-50 border border-teal-200 p-2">
+              <div class="text-[10px] font-bold text-teal-700">موظفون جدد سيُضافون</div>
+              <div class="text-base font-black text-teal-900 font-mono">${mergeResult.addedCount}</div>
+            </div>
+            <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-2">
+              <div class="text-[10px] font-bold text-emerald-700">الحاليون محفوظون كما هم</div>
+              <div class="text-base font-black text-emerald-900 font-mono">${mergeResult.existingPreservedCount}</div>
+            </div>
+            <div class="rounded-xl bg-slate-50 border border-slate-200 p-2">
+              <div class="text-[10px] font-bold text-slate-600">موجودون مسبقاً (متجاهلون)</div>
+              <div class="text-base font-black text-slate-800 font-mono">${mergeResult.duplicateCount}</div>
+            </div>
+          `;
+        }
+        if (warningsEl) {
+          if (warnings.length > 0) {
+            warningsEl.classList.remove("hidden");
+            warningsEl.innerHTML = warnings.map(w => `<div>• ${tlEsc(w)}</div>`).join("");
+          } else {
+            warningsEl.classList.add("hidden");
+            warningsEl.innerHTML = "";
+          }
+        }
+        if (tbody) {
+          const rows = (mergeResult.previewRows || []).slice(0, 60);
+          tbody.innerHTML = rows.length === 0
+            ? `<tr><td colspan="6" class="px-3 py-4 text-center text-slate-400 font-bold">لم يتم العثور على صفوف موظفين صالحة في الملف.</td></tr>`
+            : rows.map(r => `
+              <tr class="hover:bg-slate-50 ${r.status === 'duplicate' ? 'opacity-65' : ''}">
+                <td class="px-2.5 py-2 font-black text-slate-800">${tlEsc(r.name)}</td>
+                <td class="px-2.5 py-2 font-mono text-sky-700">${tlEsc(r.emp_id)}</td>
+                <td class="px-2.5 py-2 font-mono text-slate-600">${tlEsc(r.phone)}</td>
+                <td class="px-2.5 py-2 text-slate-700">${tlEsc(r.section)}</td>
+                <td class="px-2.5 py-2 text-slate-700">${tlEsc(r.role)}</td>
+                <td class="px-2.5 py-2">
+                  <span class="inline-block px-2 py-0.5 rounded-lg text-[10px] font-black ${r.status === 'new' ? 'bg-teal-100 text-teal-800' : 'bg-slate-200 text-slate-700'}">
+                    ${r.status === 'new' ? 'جديد +' : 'موجود مسبقاً'}
+                  </span>
+                </td>
+              </tr>
+            `).join("");
+        }
+        if (confirmBtn) confirmBtn.disabled = mergeResult.addedCount === 0;
+      } catch (err) {
+        if (statusBox) {
+          statusBox.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-rose-600"></i><span>تعذر قراءة الملف: ${tlEsc(err && err.message ? err.message : "خطأ غير متوقع")}</span>`;
+        }
+      }
+    }
+
+    function commitStaffFileImport() {
+      if (!isJamalAdminUser()) return;
+      const helper = window.TechnoLabStaffScheduleImport;
+      if (!helper || !pendingStaffImportCtx) return;
+
+      const freshMerge = helper.appendStaffWithoutDeleting(state.staff || [], pendingStaffImportCtx.mergeResult.previewRows);
+      if (freshMerge.addedCount === 0) return;
+
+      state.staff = freshMerge.staff;
+      logAudit(`إضافة (${freshMerge.addedCount}) موظف جديد من ملف (${pendingStaffImportCtx.fileName}) دون حذف أي موظف حالي`);
+      closeModal("staffFileImportModal");
+      pendingStaffImportCtx = null;
+      saveState();
+
+      if (typeof showToast === "function") {
+        showToast(`✅ تمت إضافة (${freshMerge.addedCount}) موظف جديد بنجاح من دون حذف أي موظف حالي`, "fa-users text-emerald-400", 4000);
       }
     }
 
@@ -11721,6 +12558,12 @@
           break;
         case "shifts":
           state.shifts.push(payload);
+          break;
+        case "scheduleFiles":
+          if (!Array.isArray(state.scheduleFiles)) state.scheduleFiles = [];
+          if (!state.scheduleFiles.some(f => String(f.id) === String(payload.id))) {
+            state.scheduleFiles.unshift(payload);
+          }
           break;
         case "policies":
           state.policies.unshift(payload);
